@@ -4957,3 +4957,212 @@ requirements:
         result: pass
         run: project/evidence/browser.json
         recorded_at: "2026-08-24T03:47:04.897Z"
+
+  - id: SHR-001
+    kind: behavior
+    behavior: Guests list and open only the artifacts shared with their email, and see an empty state without any share.
+    owner: authorization
+    source: {file: artifact-sharing-spec.md, anchor: conformance-requirements}
+    acceptance:
+      behavior: {id: SHR-001-B, description: "A guest lists and opens exactly the artifacts shared with their email, with their versions, and an owner still lists everything."}
+      failure: {id: SHR-001-F, description: "A guest without a share sees an empty list, a missing-artifact answer on any other artifact, and cannot prepare an upload."}
+    deployments: [local, single_server, kubernetes, aws, gcp]
+    status: behavior_verified
+    proof_gap: Local SQLite and HTTP, MCP, and CLI boundaries pass; Postgres, packaged deployment, and browser evidence remain to be recorded.
+    depends_on: [AUTH-001]
+    evidence:
+      - deployment: local
+        tests: [SHR-001-B, SHR-001-F]
+        result: pass
+        run: project/evidence/local-foundation.json
+        recorded_at: "2026-12-07T22:00:00.000Z"
+
+  - id: SHR-002
+    kind: behavior
+    behavior: A share grants read, comment, or edit on one artifact; edit publishes a new version of that artifact only.
+    owner: authorization
+    source: {file: artifact-sharing-spec.md, anchor: conformance-requirements}
+    acceptance:
+      behavior: {id: SHR-002-B, description: "An edit share lets a guest publish a new version of that artifact, and a comment share lets them comment."}
+      failure: {id: SHR-002-F, description: "Read cannot comment, comment cannot publish, a missing share cannot publish, and a guest never creates an artifact."}
+    deployments: [local, single_server, kubernetes, aws, gcp]
+    status: behavior_verified
+    proof_gap: Local SQLite and HTTP, MCP, and CLI boundaries pass; Postgres, packaged deployment, and browser evidence remain to be recorded.
+    depends_on: [SHR-001, PUB-001]
+    evidence:
+      - deployment: local
+        tests: [SHR-002-B, SHR-002-F]
+        result: pass
+        run: project/evidence/local-foundation.json
+        recorded_at: "2026-12-07T22:00:00.000Z"
+
+  - id: SHR-003
+    kind: behavior
+    behavior: Only owners and service keys that carry the right to share create, change, or remove a share.
+    owner: authorization
+    source: {file: artifact-sharing-spec.md, anchor: conformance-requirements}
+    acceptance:
+      behavior: {id: SHR-003-B, description: "Owners and keys carrying artifact:manage:any or artifact:share create, change, list, and remove shares, with emails normalized to lowercase."}
+      failure: {id: SHR-003-F, description: "A guest never reads, creates, changes, or removes a share or changes an artifact's visibility or tags."}
+    deployments: [local, single_server, kubernetes, aws, gcp]
+    status: behavior_verified
+    proof_gap: Local SQLite and HTTP, MCP, and CLI boundaries pass; Postgres, packaged deployment, and browser evidence remain to be recorded.
+    depends_on: [SHR-001, AUTH-008]
+    evidence:
+      - deployment: local
+        tests: [SHR-003-B, SHR-003-F]
+        result: pass
+        run: project/evidence/local-foundation.json
+        recorded_at: "2026-12-07T22:00:00.000Z"
+
+  - id: SHR-004
+    kind: behavior
+    behavior: Removing a share, lowering it, or deactivating a person takes effect at once, including content sessions already open.
+    owner: authorization
+    source: {file: artifact-sharing-spec.md, anchor: conformance-requirements}
+    acceptance:
+      behavior: {id: SHR-004-B, description: "Removing or lowering a share applies on the next request."}
+      failure: {id: SHR-004-F, description: "Deactivating a person ends every content session they hold."}
+    deployments: [local, single_server, kubernetes, aws, gcp]
+    status: behavior_verified
+    proof_gap: Local SQLite and HTTP, MCP, and CLI boundaries pass; Postgres, packaged deployment, and browser evidence remain to be recorded.
+    depends_on: [SHR-003, AUTH-014]
+    evidence:
+      - deployment: local
+        tests: [SHR-004-B, SHR-004-F]
+        result: pass
+        run: project/evidence/local-foundation.json
+        recorded_at: "2026-12-07T22:00:00.000Z"
+
+  - id: SHR-005
+    kind: behavior
+    behavior: A list of shares can be given when an artifact is published, by HTTP, MCP, or CLI.
+    owner: publishing
+    source: {file: artifact-sharing-spec.md, anchor: conformance-requirements}
+    acceptance:
+      behavior: {id: SHR-005-B, description: "A share list given at publication is applied to the new artifact and replays without duplicates."}
+      failure: {id: SHR-005-F, description: "Without the right to share, a publication that carries a share list is refused and publishes nothing."}
+    deployments: [local, single_server, kubernetes, aws, gcp]
+    status: behavior_verified
+    proof_gap: Local SQLite and HTTP, MCP, and CLI boundaries pass; Postgres, packaged deployment, and browser evidence remain to be recorded.
+    depends_on: [SHR-003, PUB-001]
+    evidence:
+      - deployment: local
+        tests: [SHR-005-B, SHR-005-F]
+        result: pass
+        run: project/evidence/local-foundation.json
+        recorded_at: "2026-12-07T22:00:00.000Z"
+
+  - id: SHR-006
+    kind: behavior
+    behavior: Sharing with an email invites it as a guest, and owners manage people and their role.
+    owner: authorization
+    source: {file: artifact-sharing-spec.md, anchor: conformance-requirements}
+    acceptance:
+      behavior: {id: SHR-006-B, description: "Sharing with an unknown email admits an active guest who appears with the count of pages shared."}
+      failure: {id: SHR-006-F, description: "A person can be admitted as a guest, and a guest cannot hold a member-bound API key."}
+    deployments: [local, single_server, kubernetes, aws, gcp]
+    status: behavior_verified
+    proof_gap: Local SQLite and HTTP, MCP, and CLI boundaries pass; Postgres, packaged deployment, and browser evidence remain to be recorded.
+    depends_on: [SHR-003, AUTH-024]
+    evidence:
+      - deployment: local
+        tests: [SHR-006-B, SHR-006-F]
+        result: pass
+        run: project/evidence/local-foundation.json
+        recorded_at: "2026-12-07T22:00:00.000Z"
+
+  - id: SHR-007
+    kind: behavior
+    behavior: The role given to a person admitted by their first OIDC login is configurable.
+    owner: authorization
+    source: {file: artifact-sharing-spec.md, anchor: conformance-requirements}
+    acceptance:
+      behavior: {id: SHR-007-B, description: "With the admission role set to guest, the first login creates a guest who sees nothing until a page is shared."}
+      failure: {id: SHR-007-F, description: "Only guest or member is accepted as the admission role; administrator and unknown values fail startup."}
+    deployments: [local, single_server, kubernetes, aws, gcp]
+    status: behavior_verified
+    proof_gap: Local SQLite and HTTP, MCP, and CLI boundaries pass; Postgres, packaged deployment, and browser evidence remain to be recorded.
+    depends_on: [AUTH-032]
+    evidence:
+      - deployment: local
+        tests: [SHR-007-B, SHR-007-F]
+        result: pass
+        run: project/evidence/local-foundation.json
+        recorded_at: "2026-12-07T22:00:00.000Z"
+
+  - id: SHR-008
+    kind: behavior
+    behavior: The guest role and the share table are added to existing installations without changing existing data.
+    owner: database-adapters
+    source: {file: artifact-sharing-spec.md, anchor: conformance-requirements}
+    acceptance:
+      behavior: {id: SHR-008-B, description: "An existing SQLite installation gains the guest role and keeps every member, identity binding, and session."}
+      failure: {id: SHR-008-F, description: "The rebuilt member table leaves no broken foreign key."}
+    deployments: [local, single_server, kubernetes, aws, gcp]
+    status: behavior_verified
+    proof_gap: Local SQLite and HTTP, MCP, and CLI boundaries pass; Postgres, packaged deployment, and browser evidence remain to be recorded.
+    depends_on: [AUTH-032]
+    evidence:
+      - deployment: local
+        tests: [SHR-008-B, SHR-008-F]
+        result: pass
+        run: project/evidence/local-foundation.json
+        recorded_at: "2026-12-07T22:00:00.000Z"
+
+  - id: SHR-009
+    kind: behavior
+    behavior: MCP clients publish with a share list and manage shares of an existing artifact.
+    owner: mcp
+    source: {file: artifact-sharing-spec.md, anchor: conformance-requirements}
+    acceptance:
+      behavior: {id: SHR-009-B, description: "MCP shares at commit and lists, changes, and removes shares of an artifact."}
+      failure: {id: SHR-009-F, description: "MCP refuses an invalid email with the stable invalid-input code."}
+    deployments: [local, single_server, kubernetes, aws, gcp]
+    status: behavior_verified
+    proof_gap: Local SQLite and HTTP, MCP, and CLI boundaries pass; Postgres, packaged deployment, and browser evidence remain to be recorded.
+    depends_on: [SHR-003, MCP-006]
+    evidence:
+      - deployment: local
+        tests: [SHR-009-B, SHR-009-F]
+        result: pass
+        run: project/evidence/local-foundation.json
+        recorded_at: "2026-12-07T22:00:00.000Z"
+
+  - id: SHR-010
+    kind: behavior
+    behavior: The CLI publishes a new artifact with one or more shares.
+    owner: cli
+    source: {file: artifact-sharing-spec.md, anchor: conformance-requirements}
+    acceptance:
+      behavior: {id: SHR-010-B, description: "The CLI publishes with repeatable --share email:permission and the shares exist afterwards."}
+      failure: {id: SHR-010-F, description: "The CLI refuses a malformed share and refuses --share when publishing a new version."}
+    deployments: [local, single_server, kubernetes, aws, gcp]
+    status: behavior_verified
+    proof_gap: Local SQLite and HTTP, MCP, and CLI boundaries pass; Postgres, packaged deployment, and browser evidence remain to be recorded.
+    depends_on: [SHR-005]
+    evidence:
+      - deployment: local
+        tests: [SHR-010-B, SHR-010-F]
+        result: pass
+        run: project/evidence/local-foundation.json
+        recorded_at: "2026-12-07T22:00:00.000Z"
+
+  - id: SHR-011
+    kind: behavior
+    behavior: The authorization policy treats guests as people limited to shared artifacts.
+    owner: authorization
+    source: {file: artifact-sharing-spec.md, anchor: conformance-requirements}
+    acceptance:
+      behavior: {id: SHR-011-B, description: "The policy lets a guest list, read, and comment, and lets owners and sharing keys share."}
+      failure: {id: SHR-011-F, description: "The policy refuses a guest creation, management, dispatch, and version publication, and refuses sharing to guests, members, and creators."}
+    deployments: [local, single_server, kubernetes, aws, gcp]
+    status: behavior_verified
+    proof_gap: Local SQLite and HTTP, MCP, and CLI boundaries pass; Postgres, packaged deployment, and browser evidence remain to be recorded.
+    depends_on: [AUTH-008]
+    evidence:
+      - deployment: local
+        tests: [SHR-011-B, SHR-011-F]
+        result: pass
+        run: project/evidence/local-foundation.json
+        recorded_at: "2026-12-07T22:00:00.000Z"
