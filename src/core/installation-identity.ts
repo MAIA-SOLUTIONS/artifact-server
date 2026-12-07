@@ -43,6 +43,8 @@ export interface ExternalIdentity {
 export interface ExternalIdentityAdmissionPolicy {
   readonly allowedEmailDomains: readonly string[];
   readonly provider: string;
+  /** Role given to a person admitted by their first login; `member` when absent. */
+  readonly role?: MembershipRole;
 }
 
 /** One server-side browser session after its opaque credential is verified. */

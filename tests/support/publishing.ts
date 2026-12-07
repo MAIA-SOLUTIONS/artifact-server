@@ -228,6 +228,10 @@ const commitTargetSchema = z.discriminatedUnion("kind", [
     accessSetting: z.enum(["account_required", "public_link"]),
     kind: z.literal("new_artifact"),
     name: z.string(),
+    share: z.array(z.object({
+      email: z.string(),
+      permission: z.enum(["read", "comment", "edit"]),
+    })).optional(),
     tags: z.array(z.string()).optional(),
   }),
   z.object({

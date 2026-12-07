@@ -31,6 +31,7 @@ import type {PostgresDatabase} from "./postgres-database.js";
 
 const membershipRoleSchema = z.enum([
   membershipRoles.administrator,
+  membershipRoles.guest,
   membershipRoles.member,
 ]);
 const memberStatusSchema = z.enum([
@@ -49,6 +50,7 @@ const principalCapabilitySchema = z.enum([
   principalCapabilities.manageProjects,
   principalCapabilities.publishAnyArtifact,
   principalCapabilities.readArtifacts,
+  principalCapabilities.shareArtifacts,
   principalCapabilities.writeComments,
 ]);
 const memberRowSchema = z.object({
@@ -405,7 +407,7 @@ export class PostgresIdentityRepository implements BootstrapManagedApiKeyReposit
         if (
           existing.status === memberStatuses.active &&
           existing.role === membershipRoles.administrator &&
-          role === membershipRoles.member
+          role !== membershipRoles.administrator
         ) {
           const rows = yield* sql.unsafe<object>(
             `SELECT COUNT(*) AS count FROM installation_members

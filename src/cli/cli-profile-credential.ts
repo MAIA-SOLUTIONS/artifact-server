@@ -57,6 +57,7 @@ const principalSchema = Schema.Struct({
     principalCapabilities.manageProjects,
     principalCapabilities.publishAnyArtifact,
     principalCapabilities.readArtifacts,
+    principalCapabilities.shareArtifacts,
     principalCapabilities.writeComments,
   ])),
   displayName: Schema.String.pipe(
@@ -67,6 +68,7 @@ const principalSchema = Schema.Struct({
   kind: Schema.Literals([principalKinds.human, principalKinds.service]),
   membershipRole: Schema.Literals([
     membershipRoles.administrator,
+    membershipRoles.guest,
     membershipRoles.member,
   ]),
 });

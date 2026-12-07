@@ -102,6 +102,8 @@ function makeGitHistoryAccessService(
     "GitHistoryAccessService.issueCloneCredential",
   )(function*(command: IssueGitHistoryCloneCommand) {
     yield* authorization.requireArtifactRead(command.principal);
+    // The mirrored history carries every saved version, which a share does not open.
+    yield* authorization.requireNotGuest(command.principal);
     yield* projects.getProject(command);
     const artifact = yield* dependencies.repository.findArtifact(
       command.projectId,

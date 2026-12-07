@@ -7,6 +7,10 @@ import {
   type AuthorizationOperations,
   AuthorizationService,
 } from "./authorization.js";
+import {
+  type ArtifactAccessOperations,
+  ArtifactAccessService,
+} from "./artifact-access.js";
 import { parseIdempotencyKey } from "./idempotency-key.js";
 import {
   normalizeArtifactTag,
@@ -37,6 +41,7 @@ import type {
   ArtifactState,
   ArtifactVersion,
   PageCursor,
+  SharePermission,
   VersionRecord,
 } from "../core/model.js";
 import type {
@@ -54,6 +59,8 @@ const maximumPageSize = 100;
 export interface ArtifactDetails {
   readonly artifact: ArtifactRecord;
   readonly current: ArtifactVersion;
+  /** The permission a guest holds through a share; null for every other principal. */
+  readonly viewerPermission: SharePermission | null;
 }
 
 /** One artifact and one exact saved version selected for a version-level action. */
@@ -245,17 +252,19 @@ export class ArtifactManagementService extends Context.Service<
   ): Layer.Layer<
     ArtifactManagementService,
     never,
-    AuthorizationService | ProjectManagementService
+    ArtifactAccessService | AuthorizationService | ProjectManagementService
   > =>
     Layer.effect(
       ArtifactManagementService,
       Effect.gen(function*() {
+        const access = yield* ArtifactAccessService;
         const authorization = yield* AuthorizationService;
         const projects = yield* ProjectManagementService;
         return makeArtifactManagementService(
           dependencies,
           authorization,
           projects,
+          access,
         );
       }),
     );
@@ -271,6 +280,7 @@ function makeArtifactManagementService(
   dependencies: ArtifactManagementDependencies,
   authorization: AuthorizationOperations,
   projects: ProjectManagementService["Service"],
+  access: ArtifactAccessOperations,
 ): ArtifactManagementOperations {
   const resolveProjectForRead = Effect.fn(
     "ArtifactManagementService.resolveProjectForRead",
@@ -343,12 +353,17 @@ function makeArtifactManagementService(
       );
       const artifact = yield* requireArtifact(project.id, command.artifactId);
       yield* authorization.requireArtifactRead(command.principal);
+      yield* access.requireArtifactAccess(command.principal, artifact, "read");
+      const viewerPermission = yield* access.viewerPermission(
+        command.principal,
+        artifact,
+      );
       const current = yield* requireVersion(
         project.id,
         artifact.id,
         artifact.currentVersionId,
       );
-      return {artifact, current};
+      return {artifact, current, viewerPermission};
     },
   );
 
@@ -373,6 +388,7 @@ function makeArtifactManagementService(
         return yield* new ArtifactNotFound({message: "The artifact does not exist."});
       }
       yield* authorization.requireArtifactRead(command.principal);
+      yield* access.requireArtifactAccess(command.principal, artifact, "read");
       if (version === null) {
         return yield* new VersionNotFound({
           message: "The saved version does not exist on this artifact.",
@@ -409,6 +425,7 @@ function makeArtifactManagementService(
         return yield* new ArtifactNotFound({message: "The artifact does not exist."});
       }
       yield* authorization.requireArtifactRead(command.principal);
+      yield* access.requireArtifactAccess(command.principal, artifact, "read");
       return versions;
     },
   );
@@ -436,6 +453,7 @@ function makeArtifactManagementService(
         limit,
         projectId: project.id,
         search,
+        shareScope: access.shareScope(command.principal),
         sort,
         tags,
       });

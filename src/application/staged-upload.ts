@@ -44,6 +44,15 @@ import {
   AuthorizationService,
 } from "./authorization.js";
 import {
+  type ArtifactAccessOperations,
+  ArtifactAccessService,
+} from "./artifact-access.js";
+import {
+  type ArtifactSharingFailure,
+  ArtifactSharingService,
+  type ShareGrant,
+} from "./artifact-sharing.js";
+import {
   type ProjectManagementFailure,
   ProjectManagementService,
 } from "./project-management.js";
@@ -98,6 +107,8 @@ export type CommitStagedUploadTarget =
     readonly accessSetting: AccessSetting;
     readonly kind: "new_artifact";
     readonly name: string;
+    /** People the new artifact is shared with as it is published. */
+    readonly shares?: readonly ShareGrant[];
     readonly tags?: readonly string[];
   }
   | {
@@ -191,6 +202,7 @@ export type StagedUploadFailure =
   | StagingStorageFailure
   | PublishArtifactFailure
   | ProjectManagementFailure
+  | ArtifactSharingFailure
   | AuthorizationDenied;
 
 interface StagedUploadOperations {
@@ -222,20 +234,27 @@ export class StagedUploadService extends Context.Service<
   ): Layer.Layer<
     StagedUploadService,
     never,
-    PublishArtifactService | AuthorizationService
-      | ProjectManagementService
+    | ArtifactAccessService
+    | ArtifactSharingService
+    | AuthorizationService
+    | ProjectManagementService
+    | PublishArtifactService
   > =>
     Layer.effect(
       StagedUploadService,
       Effect.gen(function*() {
+        const access = yield* ArtifactAccessService;
         const authorization = yield* AuthorizationService;
         const publish = yield* PublishArtifactService;
         const projects = yield* ProjectManagementService;
+        const sharing = yield* ArtifactSharingService;
         return makeStagedUploadService(
           dependencies,
           publish,
           authorization,
           projects,
+          access,
+          sharing,
         );
       }),
     );
@@ -246,6 +265,8 @@ function makeStagedUploadService(
   publish: PublishArtifactService["Service"],
   authorization: AuthorizationOperations,
   projects: ProjectManagementService["Service"],
+  access: ArtifactAccessOperations,
+  sharing: ArtifactSharingService["Service"],
 ): StagedUploadOperations {
   const requiredUpload = Effect.fn("StagedUploadService.requiredUpload")(
     function*(projectId: string, uploadId: string, principalId: string) {
@@ -269,6 +290,7 @@ function makeStagedUploadService(
     grantDigest: string | null,
   ): Effect.fn.Return<StagedUpload, StagedUploadFailure> {
       yield* authorization.requirePublicationPreparation(command.principal);
+      yield* access.requirePublicationPreparation(command.principal);
       const project = yield* projects.resolveActiveProject({
         principal: command.principal,
         projectId: command.projectId ?? null,
@@ -361,6 +383,7 @@ function makeStagedUploadService(
     command: UploadStagedFileCommand,
   ): Effect.fn.Return<StagedUpload, StagedUploadFailure> {
       yield* authorization.requirePublicationPreparation(command.principal);
+      yield* access.requirePublicationPreparation(command.principal);
       const project = yield* projects.resolveActiveProject({
         principal: command.principal,
         projectId: command.projectId ?? null,
@@ -460,6 +483,7 @@ function makeStagedUploadService(
     command: CommitStagedUploadCommand,
   ): Effect.fn.Return<PublishedVersion, StagedUploadFailure> {
       yield* authorization.requirePublicationPreparation(command.principal);
+      yield* access.requirePublicationPreparation(command.principal);
       // An explicit project can be archived after a successful commit. Let the
       // repository replay that exact idempotent result; it still rejects every
       // genuinely new publication into the archived project.
@@ -498,8 +522,13 @@ function makeStagedUploadService(
         uploadId: upload.id,
       };
       switch (command.target.kind) {
-        case "new_artifact":
-          return yield* expirePublicationAtDeadline(signal,
+        case "new_artifact": {
+          const shares = command.target.shares ?? [];
+          // Refuse before anything is stored: a share the caller may not make fails the publication.
+          if (shares.length > 0) {
+            yield* authorization.requireArtifactSharing(command.principal);
+          }
+          const published = yield* expirePublicationAtDeadline(signal,
             publish.publishPreparedNew({
             accessSetting: command.target.accessSetting,
             files,
@@ -511,6 +540,17 @@ function makeStagedUploadService(
             source,
             tags: command.target.tags ?? [],
             }));
+          // A replayed publication shares again with the same list; upserts do not duplicate.
+          if (shares.length > 0) {
+            yield* sharing.setShares({
+              artifactId: published.artifact.id,
+              principal: command.principal,
+              projectId: project.id,
+              shares,
+            });
+          }
+          return published;
+        }
         case "new_version":
           return yield* expirePublicationAtDeadline(signal,
             publish.publishPreparedVersion({

@@ -1474,6 +1474,16 @@ export function createD1ArtifactRepository(
     assertPublicationSourceReady: assertSourceReady,
     close: () => undefined,
 
+    // WHY: per-person sharing is built for the SQLite and Postgres stores only; a
+    // Worker deployment must fail loudly instead of ignoring who an artifact is shared with.
+    deleteArtifactShare: () => Promise.reject(sharingUnsupported()),
+    findArtifactShare: () => Promise.reject(sharingUnsupported()),
+    hasEditShare: () => Promise.reject(sharingUnsupported()),
+    listArtifactShares: () => Promise.reject(sharingUnsupported()),
+    listShareCounts: () => Promise.reject(sharingUnsupported()),
+    revokeContentAccess: () => Promise.reject(sharingUnsupported()),
+    upsertArtifactShare: () => Promise.reject(sharingUnsupported()),
+
     createProject: async (command: CreateProject) => {
       if (command.installationId !== installationId) {
         throw new ProjectConflict({message: "The project belongs to another installation."});
@@ -4286,4 +4296,8 @@ function pageResult<Item extends {readonly createdAt: string; readonly id: strin
         ? {createdAt: boundary.createdAt, id: boundary.id}
         : {createdAt: boundary.createdAt, id: boundary.id, rank: rankOf(boundary)},
   };
+}
+
+function sharingUnsupported(): Error {
+  return new Error("Sharing an artifact with a person is not available on the Cloudflare D1 deployment.");
 }

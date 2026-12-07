@@ -660,6 +660,42 @@ const addArtifactSearchName = Effect.gen(function*() {
   );
 });
 
+const addArtifactSharesAndGuestRole = Effect.gen(function*() {
+  const sql = yield* SqlClient;
+  const statements = [
+    // The inline role CHECK has no stable name across installations, so find it by its text.
+    `DO $$
+    DECLARE constraint_name TEXT;
+    BEGIN
+      FOR constraint_name IN
+        SELECT conname FROM pg_constraint
+        WHERE conrelid = 'installation_members'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%administrator%'
+      LOOP
+        EXECUTE format('ALTER TABLE installation_members DROP CONSTRAINT %I', constraint_name);
+      END LOOP;
+    END $$`,
+    `ALTER TABLE installation_members ADD CONSTRAINT installation_members_role_check
+      CHECK (role IN ('administrator', 'guest', 'member'))`,
+    `CREATE TABLE artifact_shares (
+      installation_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      artifact_id TEXT NOT NULL,
+      email TEXT NOT NULL,
+      permission TEXT NOT NULL CHECK (permission IN ('read', 'comment', 'edit')),
+      created_by_principal_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (installation_id, artifact_id, email),
+      FOREIGN KEY (installation_id, project_id, artifact_id)
+        REFERENCES artifacts(installation_id, project_id, id)
+    )`,
+    `CREATE INDEX artifact_shares_email ON artifact_shares (installation_id, email)`,
+  ] as const;
+  for (const statement of statements) yield* sql.unsafe(statement);
+});
+
 const migrationLoader = Migrator.fromRecord({
   "0001_initial_shared_schema": initialSchema,
   "0002_project_scoped_artifacts": addProjectScope,
@@ -673,10 +709,11 @@ const migrationLoader = Migrator.fromRecord({
   "0010_agent_capabilities": widenRegisteredAgentKind,
   "0011_artifact_search_name": addArtifactSearchName,
   "0012_staged_upload_grant": addStagedUploadGrant,
+  "0013_artifact_shares_and_guest_role": addArtifactSharesAndGuestRole,
 });
 
 /** Schema revision required by this Artifact Server build. */
-export const requiredPostgresSchemaVersion = 12;
+export const requiredPostgresSchemaVersion = 13;
 
 /** Migration compatibility observed without changing Postgres. */
 export interface PostgresMigrationStatus {
@@ -767,6 +804,9 @@ export const readPostgresMigrationStatus = Effect.gen(function*() {
   }, {
     migration_id: 12,
     name: "staged_upload_grant",
+  }, {
+    migration_id: 13,
+    name: "artifact_shares_and_guest_role",
   }] as const;
   const observedRequiredHistory = rows.filter(
     (row) => row.migration_id <= requiredPostgresSchemaVersion,

@@ -48,6 +48,7 @@ export function artifactServerFailureResponse(failure: ArtifactServerFailure) {
     case "InvalidArtifactName":
     case "InvalidProjectName":
     case "InvalidArtifactTags":
+    case "InvalidArtifactShare":
     case "InvalidIdempotencyKey":
     case "InvalidPagination":
     case "EmptyManifest":

@@ -4,6 +4,7 @@ import { AuthorizationDenied } from "../core/errors.js";
 import {
   hasCapability,
   isDirectHumanPrincipal,
+  isGuestPrincipal,
   isHumanAdministrator,
   principalCapabilities,
   principalKinds,
@@ -25,6 +26,14 @@ export interface AuthorizationOperations {
     principal: Principal,
   ) => Effect.Effect<void, AuthorizationDenied>;
   readonly requireInstallationAdministration: (
+    principal: Principal,
+  ) => Effect.Effect<void, AuthorizationDenied>;
+  /** Guests only reach artifacts through a share; this refuses them outright. */
+  readonly requireNotGuest: (
+    principal: Principal,
+  ) => Effect.Effect<void, AuthorizationDenied>;
+  /** Creating, changing, or removing a share: owners and keys that carry the right. */
+  readonly requireArtifactSharing: (
     principal: Principal,
   ) => Effect.Effect<void, AuthorizationDenied>;
   readonly requireArtifactListing: (
@@ -78,6 +87,11 @@ export class AuthorizationService extends Context.Service<
     );
 }
 
+/** A person who is not a guest: they keep the whole-installation reach of their role. */
+function isFullHuman(principal: Principal): boolean {
+  return isDirectHumanPrincipal(principal) && !isGuestPrincipal(principal);
+}
+
 function makeAuthorizationService(
   dependencies: AuthorizationDependencies,
 ): AuthorizationOperations {
@@ -93,8 +107,30 @@ function makeAuthorizationService(
   )(function*(principal: Principal) {
     yield* requireInstallation(principal);
     if (
-      isDirectHumanPrincipal(principal) ||
+      isFullHuman(principal) ||
       hasCapability(principal, principalCapabilities.createArtifact)
+    ) {
+      return;
+    }
+    yield* denied();
+  });
+
+  const requireNotGuest = Effect.fn(
+    "AuthorizationService.requireNotGuest",
+  )(function*(principal: Principal) {
+    yield* requireInstallation(principal);
+    if (!isGuestPrincipal(principal)) return;
+    yield* denied();
+  });
+
+  const requireArtifactSharing = Effect.fn(
+    "AuthorizationService.requireArtifactSharing",
+  )(function*(principal: Principal) {
+    yield* requireInstallation(principal);
+    if (
+      isHumanAdministrator(principal) ||
+      hasCapability(principal, principalCapabilities.manageAnyArtifact) ||
+      hasCapability(principal, principalCapabilities.shareArtifacts)
     ) {
       return;
     }
@@ -123,7 +159,7 @@ function makeAuthorizationService(
   )(function*(principal: Principal) {
     yield* requireInstallation(principal);
     if (
-      isDirectHumanPrincipal(principal) ||
+      isFullHuman(principal) ||
       hasCapability(principal, principalCapabilities.manageAnyArtifact)
     ) {
       return;
@@ -211,7 +247,7 @@ function makeAuthorizationService(
     "AuthorizationService.requireArtifactManagement",
   )(function*(principal: Principal) {
     yield* requireInstallation(principal);
-    if (isDirectHumanPrincipal(principal)) return;
+    if (isFullHuman(principal)) return;
     if (
       hasCapability(principal, principalCapabilities.manageAnyArtifact)
     ) {
@@ -246,6 +282,7 @@ function makeAuthorizationService(
       hasCapability(principal, principalCapabilities.manageProjects) ||
       hasCapability(principal, principalCapabilities.publishAnyArtifact) ||
       hasCapability(principal, principalCapabilities.readArtifacts) ||
+      hasCapability(principal, principalCapabilities.shareArtifacts) ||
       hasCapability(principal, principalCapabilities.writeComments)
     ) {
       return;
@@ -270,7 +307,7 @@ function makeAuthorizationService(
     "AuthorizationService.requireVersionPublication",
   )(function*(principal: Principal) {
     yield* requireInstallation(principal);
-    if (isDirectHumanPrincipal(principal)) return;
+    if (isFullHuman(principal)) return;
     if (
       hasCapability(principal, principalCapabilities.publishAnyArtifact)
     ) {
@@ -283,6 +320,8 @@ function makeAuthorizationService(
     requireAgentConnection,
     requireDispatchSend,
     requireInstallationAdministration,
+    requireNotGuest,
+    requireArtifactSharing,
     requireArtifactListing,
     requireArtifactCreation,
     requireArtifactManagement,

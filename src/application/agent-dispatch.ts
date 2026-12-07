@@ -512,6 +512,8 @@ function makeAgentDispatchService(
   const listAgents = Effect.fn("AgentDispatchService.listAgents")(
     function*(command: ListAgentsCommand) {
       yield* authorization.requireArtifactRead(command.principal);
+      // Agent registries and dispatch state span every artifact; a share does not open them.
+      yield* authorization.requireNotGuest(command.principal);
       const readTime = yield* now();
       const agents = yield* dependencies.repository.listAgents(
         dependencies.installationId,
@@ -649,6 +651,8 @@ function makeAgentDispatchService(
         command.projectId,
       );
       yield* authorization.requireArtifactRead(command.principal);
+      // Agent registries and dispatch state span every artifact; a share does not open them.
+      yield* authorization.requireNotGuest(command.principal);
       const limit = yield* requirePageSize(command.limit);
       return yield* dependencies.repository.listDispatches({
         agentId: command.agentId,
@@ -669,6 +673,8 @@ function makeAgentDispatchService(
         command.projectId,
       );
       yield* authorization.requireArtifactRead(command.principal);
+      // Agent registries and dispatch state span every artifact; a share does not open them.
+      yield* authorization.requireNotGuest(command.principal);
       return yield* requireProjectDispatch(
         project.id,
         command.dispatchId,

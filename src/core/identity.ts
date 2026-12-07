@@ -11,6 +11,9 @@ export type PrincipalKind =
 /** Standalone installation membership roles. */
 export const membershipRoles = {
   administrator: "administrator",
+  /** Sees only the artifacts shared with this person's email, at the shared permission. */
+  guest: "guest",
+  /** Legacy role kept for compatibility; the product screens no longer offer it. */
   member: "member",
 } as const;
 
@@ -26,6 +29,7 @@ export const principalCapabilities = {
   manageAnyArtifact: "artifact:manage:any",
   publishAnyArtifact: "artifact:publish:any",
   readArtifacts: "artifact:read",
+  shareArtifacts: "artifact:share",
   manageProjects: "project:manage",
   writeComments: "comment:write",
 } as const;
@@ -40,6 +44,8 @@ export interface Principal {
   readonly capabilities: readonly PrincipalCapability[];
   /** Name captured with every write this principal makes; never re-read later. */
   readonly displayName: string;
+  /** Lowercase email of a person's principal; shares are matched on it. */
+  readonly email?: string | undefined;
   readonly id: string;
   readonly installationId: string;
   readonly kind: PrincipalKind;
@@ -64,4 +70,10 @@ export function isHumanAdministrator(principal: Principal): boolean {
 export function isDirectHumanPrincipal(principal: Principal): boolean {
   return principal.kind === principalKinds.human &&
     principal.authorizedByPrincipalId === null;
+}
+
+/** Determine whether a principal is a person who sees only what is shared with them. */
+export function isGuestPrincipal(principal: Principal): boolean {
+  return isDirectHumanPrincipal(principal) &&
+    principal.membershipRole === membershipRoles.guest;
 }

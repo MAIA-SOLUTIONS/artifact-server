@@ -30,6 +30,7 @@ import type {
 
 const membershipRoleSchema = z.enum([
   membershipRoles.administrator,
+  membershipRoles.guest,
   membershipRoles.member,
 ]);
 const memberStatusSchema = z.enum([
@@ -48,6 +49,7 @@ const principalCapabilitySchema = z.enum([
   principalCapabilities.manageProjects,
   principalCapabilities.publishAnyArtifact,
   principalCapabilities.readArtifacts,
+  principalCapabilities.shareArtifacts,
   principalCapabilities.writeComments,
 ]);
 const memberRowSchema = z.object({
@@ -449,7 +451,7 @@ export class SqliteIdentityRepository implements BootstrapManagedApiKeyRepositor
       if (
         existing.status === memberStatuses.active &&
         existing.role === membershipRoles.administrator &&
-        role === membershipRoles.member
+        role !== membershipRoles.administrator
       ) {
         const activeAdministratorCount = countRowSchema.parse(
           this.#database.prepare(`
@@ -811,7 +813,7 @@ export class SqliteIdentityRepository implements BootstrapManagedApiKeyRepositor
         installation_id TEXT NOT NULL,
         email TEXT NOT NULL,
         display_name TEXT NOT NULL,
-        role TEXT NOT NULL CHECK (role IN ('administrator', 'member')),
+        role TEXT NOT NULL CHECK (role IN ('administrator', 'guest', 'member')),
         status TEXT NOT NULL CHECK (status IN ('active', 'inactive')),
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -887,7 +889,58 @@ export class SqliteIdentityRepository implements BootstrapManagedApiKeyRepositor
       ) STRICT;
     `);
     this.#addLoginAttemptNonceIfMissing();
+    this.#allowGuestRoleIfMissing();
     this.#database.exec(`PRAGMA user_version = ${requiredSqliteSchemaVersion};`);
+  }
+
+  /**
+   * Rebuild `installation_members` so its role CHECK accepts `guest`. Every
+   * row copies across unchanged; SQLite cannot alter a CHECK in place.
+   */
+  #allowGuestRoleIfMissing(): void {
+    const row = this.#database
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'installation_members'",
+      )
+      .get();
+    const {sql} = z.object({sql: z.string()}).parse(row);
+    if (sql.includes("'guest'")) return;
+    // WHY: dropping a table that other tables reference is only safe with
+    // foreign keys off, and that pragma is ignored inside a transaction.
+    this.#database.exec("PRAGMA foreign_keys = OFF;");
+    try {
+      this.#database.exec("BEGIN IMMEDIATE;");
+      try {
+        this.#database.exec(`
+          CREATE TABLE installation_members_next (
+            id TEXT PRIMARY KEY,
+            installation_id TEXT NOT NULL,
+            email TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('administrator', 'guest', 'member')),
+            status TEXT NOT NULL CHECK (status IN ('active', 'inactive')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (installation_id, email)
+          );
+          INSERT INTO installation_members_next (
+            id, installation_id, email, display_name, role, status,
+            created_at, updated_at
+          ) SELECT
+            id, installation_id, email, display_name, role, status,
+            created_at, updated_at
+          FROM installation_members;
+          DROP TABLE installation_members;
+          ALTER TABLE installation_members_next RENAME TO installation_members;
+        `);
+        this.#database.exec("COMMIT;");
+      } catch (cause) {
+        this.#database.exec("ROLLBACK;");
+        throw cause;
+      }
+    } finally {
+      this.#database.exec("PRAGMA foreign_keys = ON;");
+    }
   }
 
   #addLoginAttemptNonceIfMissing(): void {

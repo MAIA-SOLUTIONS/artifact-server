@@ -153,6 +153,45 @@ describe("authorization policy", () => {
     );
   });
 
+  test("SHR-011-B SHR-011-F: a guest lists and reads but never creates, manages, dispatches, or publishes on their own", async () => {
+    expect.hasAssertions();
+    const guest = humanPrincipal("guest", membershipRoles.guest);
+    const administrator = humanPrincipal("owner", membershipRoles.administrator);
+    const member = humanPrincipal("member", membershipRoles.member);
+    const manager = servicePrincipal("manager", [principalCapabilities.manageAnyArtifact]);
+    const sharer = servicePrincipal("sharer", [principalCapabilities.shareArtifacts]);
+    const creator = servicePrincipal("creator", [principalCapabilities.createArtifact]);
+
+    await Promise.all([
+      (a: AuthorizationService["Service"]) => a.requireArtifactListing(guest),
+      (a: AuthorizationService["Service"]) => a.requireArtifactRead(guest),
+      (a: AuthorizationService["Service"]) => a.requireCommentRead(guest),
+      (a: AuthorizationService["Service"]) => a.requireCommentWrite(guest),
+      (a: AuthorizationService["Service"]) => a.requireContentSession(guest, artifactFixture()),
+      (a: AuthorizationService["Service"]) => a.requireProjectAccess(guest),
+      (a: AuthorizationService["Service"]) => a.requirePublicationPreparation(guest),
+    ].map(expectAllowed));
+    await Promise.all([
+      (a: AuthorizationService["Service"]) => a.requireArtifactCreation(guest),
+      (a: AuthorizationService["Service"]) => a.requireArtifactManagement(guest),
+      (a: AuthorizationService["Service"]) => a.requireDispatchSend(guest),
+      (a: AuthorizationService["Service"]) => a.requireVersionPublication(guest),
+      (a: AuthorizationService["Service"]) => a.requireProjectManagement(guest),
+      (a: AuthorizationService["Service"]) => a.requireInstallationAdministration(guest),
+      (a: AuthorizationService["Service"]) => a.requireNotGuest(guest),
+      (a: AuthorizationService["Service"]) => a.requireArtifactSharing(guest),
+      (a: AuthorizationService["Service"]) => a.requireArtifactSharing(member),
+      (a: AuthorizationService["Service"]) => a.requireArtifactSharing(creator),
+    ].map(expectDenied));
+    await Promise.all([
+      (a: AuthorizationService["Service"]) => a.requireArtifactSharing(administrator),
+      (a: AuthorizationService["Service"]) => a.requireArtifactSharing(manager),
+      (a: AuthorizationService["Service"]) => a.requireArtifactSharing(sharer),
+      (a: AuthorizationService["Service"]) => a.requireNotGuest(administrator),
+      (a: AuthorizationService["Service"]) => a.requireNotGuest(member),
+    ].map(expectAllowed));
+  });
+
   async function expectAllowed(
     operation: (
       authorization: AuthorizationService["Service"],

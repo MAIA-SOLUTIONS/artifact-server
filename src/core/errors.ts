@@ -117,6 +117,12 @@ export class CommentResolved extends Schema.TaggedError<CommentResolved>()(
   messageField,
 ) {}
 
+/** A share email or permission does not meet the sharing contract. */
+export class InvalidArtifactShare extends Schema.TaggedError<InvalidArtifactShare>()(
+  "InvalidArtifactShare",
+  messageField,
+) {}
+
 /** A comment body, anchor, or file path does not meet the comment contract. */
 export class InvalidComment extends Schema.TaggedError<InvalidComment>()(
   "InvalidComment",
@@ -369,6 +375,7 @@ export class ArtifactRepositoryFailure extends Schema.TaggedError<ArtifactReposi
       "createContentBootstrap",
       "createPreviewLease",
       "createStagedUpload",
+      "deleteArtifactShare",
       "exchangeContentBootstrap",
       "linkedSource",
       "deleteCommentReply",
@@ -377,6 +384,7 @@ export class ArtifactRepositoryFailure extends Schema.TaggedError<ArtifactReposi
       "findAgentDispatch",
       "findArtifact",
       "findArtifactForAdministration",
+      "findArtifactShare",
       "findGitHistoryRepository",
       "findVersionRecord",
       "findCommentThread",
@@ -393,7 +401,9 @@ export class ArtifactRepositoryFailure extends Schema.TaggedError<ArtifactReposi
       "deleteArtifact",
       "listAgentDispatches",
       "listArtifactActions",
+      "listArtifactShares",
       "listArtifacts",
+      "listShareCounts",
       "listCommentReplies",
       "listCommentThreads",
       "listArtifactVersions",
@@ -406,8 +416,10 @@ export class ArtifactRepositoryFailure extends Schema.TaggedError<ArtifactReposi
       "observeAgentDispatchAddressed",
       "recordAgentActivity",
       "registerAgent",
+      "revokeContentAccess",
       "removeExpiredStagedUpload",
       "restoreVersion",
+      "upsertArtifactShare",
       "updateCommentReply",
       "updateCommentThread",
       "versionContainsPath",
@@ -420,6 +432,7 @@ export class ArtifactRepositoryFailure extends Schema.TaggedError<ArtifactReposi
       "renameProject",
       "setProjectArchive",
       "storeProjectGitHistorySetting",
+      "hasEditShare",
     ]),
   },
 ) {}
@@ -450,6 +463,7 @@ export class IdentityRepositoryFailure extends Schema.TaggedError<IdentityReposi
       "listMembers",
       "revokeApiKey",
       "revokeApplicationSession",
+      "revokeMemberContentAccess",
       "rotateApiKey",
       "updateMemberDisplayName",
       "updateMemberRole",
@@ -484,6 +498,7 @@ const artifactServerFailureSchema = Schema.Union([
   CommentNotFound,
   CommentResolved,
   DispatchStateConflict,
+  InvalidArtifactShare,
   InvalidComment,
   InvalidDispatch,
   IdentityAdmissionDenied,

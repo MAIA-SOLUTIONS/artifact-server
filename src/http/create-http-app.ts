@@ -17,6 +17,11 @@ import {
   runApplicationEffect,
 } from "../application/application-runtime.js";
 import { StagedUploadService } from "../application/staged-upload.js";
+import {
+  ArtifactSharingService,
+  normalizeShareEmail,
+  parseSharePermission,
+} from "../application/artifact-sharing.js";
 import { AuthenticationService } from "../application/authentication.js";
 import {
   digestIdentitySecret,
@@ -97,6 +102,7 @@ import {
   agentEvidenceKinds,
   agentProtocolVersion,
   commentClearScopes,
+  type ArtifactShare,
   type ArtifactActionPage,
   type ArtifactDeletion,
   type ArtifactPage,
@@ -112,6 +118,7 @@ import {
   type PublishedVersion,
   type RegisteredAgentRecord,
   type SourceBindingRecord,
+  sharePermissions,
   type VersionContent,
   type VersionRecord,
 } from "../core/model.js";
@@ -187,12 +194,25 @@ const createUploadSchema = z.object({
   projectId: projectIdSchema.optional(),
   routingMode: z.enum(["static", "spa"]).default("static"),
 }).strict();
+const shareGrantSchema = z.object({
+  email: z.string().trim().min(3).max(320),
+  permission: z.enum([
+    sharePermissions.read,
+    sharePermissions.comment,
+    sharePermissions.edit,
+  ]),
+}).strict();
+const setShareSchema = shareGrantSchema;
+const removeShareSchema = z.object({
+  email: z.string().trim().min(3).max(320),
+}).strict();
 const commitUploadSchema = z.object({
   target: z.discriminatedUnion("kind", [
     z.object({
       accessSetting: accessSettingSchema.default(accessSettings.accountRequired),
       kind: z.literal("new_artifact"),
       name: z.string().min(1).max(200),
+      share: z.array(shareGrantSchema).max(200).default([]),
       tags: artifactTagsSchema,
     }).strict(),
     z.object({
@@ -413,6 +433,7 @@ const pageCursorTokenSchema = z.string()
   .regex(/^[A-Za-z0-9_-]+$/u);
 const memberRoleSchema = z.enum([
   membershipRoles.administrator,
+  membershipRoles.guest,
   membershipRoles.member,
 ]);
 const admitMemberSchema = z.object({
@@ -428,6 +449,7 @@ const principalCapabilitySchema = z.enum([
   principalCapabilities.manageProjects,
   principalCapabilities.publishAnyArtifact,
   principalCapabilities.readArtifacts,
+  principalCapabilities.shareArtifacts,
   principalCapabilities.writeComments,
 ]);
 const issueApiKeySchema = z.object({
@@ -1067,9 +1089,23 @@ export function createHttpApp(
     const members = await runHttpApplicationEffect(
       context,
       dependencies,
-      InstallationAccessService.use((access) =>
-        access.listMembers(context.get("principal"))
-      ),
+      Effect.gen(function*() {
+        const principal = context.get("principal");
+        const listed = yield* (yield* InstallationAccessService).listMembers(principal);
+        const counts = yield* (yield* ArtifactSharingService).listShareCounts(principal);
+        const countByEmail = new Map(counts.map(({count, email}) => [email, count]));
+        return listed.map((member) => ({
+          createdAt: member.createdAt,
+          displayName: member.displayName,
+          email: member.email,
+          id: member.id,
+          installationId: member.installationId,
+          role: member.role,
+          sharedArtifactCount: countByEmail.get(member.email) ?? 0,
+          status: member.status,
+          updatedAt: member.updatedAt,
+        }));
+      }),
     );
     return context.json({members});
   });
@@ -1715,6 +1751,70 @@ export function createHttpApp(
     });
   });
 
+  app.get("/api/v1/artifacts/:artifactId/shares", async (context) => {
+    const shares = await runHttpApplicationEffect(
+      context,
+      dependencies,
+      ArtifactSharingService.use((sharing) =>
+        sharing.listShares({
+          artifactId: context.req.param("artifactId"),
+          principal: context.get("principal"),
+          projectId: requestedProjectId(context),
+        })
+      ),
+    );
+    return context.json({
+      artifactId: context.req.param("artifactId"),
+      shares: shares.map(shareResponse),
+    });
+  });
+
+  app.put(
+    "/api/v1/artifacts/:artifactId/shares",
+    boundedJsonBody,
+    async (context) => {
+      const body = setShareSchema.parse(await context.req.json());
+      const share = await runHttpApplicationEffect(
+        context,
+        dependencies,
+        Effect.gen(function*() {
+          const permission = yield* parseSharePermission(body.permission);
+          const email = yield* normalizeShareEmail(body.email);
+          return yield* (yield* ArtifactSharingService).setShare({
+            artifactId: context.req.param("artifactId"),
+            email,
+            permission,
+            principal: context.get("principal"),
+            projectId: requestedProjectId(context),
+          });
+        }),
+      );
+      return context.json({share: shareResponse(share)});
+    },
+  );
+
+  app.delete("/api/v1/artifacts/:artifactId/shares", async (context) => {
+    const queried = context.req.query("email");
+    const body = removeShareSchema.parse(
+      queried === undefined
+        ? await context.req.json().catch(() => ({}))
+        : {email: queried},
+    );
+    await runHttpApplicationEffect(
+      context,
+      dependencies,
+      ArtifactSharingService.use((sharing) =>
+        sharing.removeShare({
+          artifactId: context.req.param("artifactId"),
+          email: body.email,
+          principal: context.get("principal"),
+          projectId: requestedProjectId(context),
+        })
+      ),
+    );
+    return context.body(null, 204);
+  });
+
   app.get("/api/v1/artifacts/:artifactId/versions", async (context) => {
     const versions = await runHttpApplicationEffect(
       context,
@@ -2317,7 +2417,15 @@ export function createHttpApp(
             ),
             principal: context.get("principal"),
             projectId: requestedProjectId(context),
-            target: body.target,
+            target: body.target.kind === "new_artifact"
+              ? {
+                accessSetting: body.target.accessSetting,
+                kind: body.target.kind,
+                name: body.target.name,
+                shares: body.target.share,
+                tags: body.target.tags,
+              }
+              : body.target,
             uploadId: context.req.param("uploadId"),
           })
         ),
@@ -3003,6 +3111,17 @@ function artifactDetailsResponse(
         requestUrl,
       ).toString(),
     },
+    viewerPermission: details.viewerPermission,
+  };
+}
+
+function shareResponse(share: ArtifactShare) {
+  return {
+    createdAt: share.createdAt,
+    createdByPrincipalId: share.createdByPrincipalId,
+    email: share.email,
+    permission: share.permission,
+    updatedAt: share.updatedAt,
   };
 }
 

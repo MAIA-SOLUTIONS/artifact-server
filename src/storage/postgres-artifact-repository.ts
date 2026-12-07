@@ -24,6 +24,7 @@ import {
 } from "../core/errors.js";
 import {
   accessSettings,
+  sharePermissions,
   agentBeaconStates,
   agentDispatchStates,
   artifactActionKinds,
@@ -55,6 +56,7 @@ import {
   type CommentThreadRecord,
   type CommentThreadState,
   type ContentBootstrapRecord,
+  type ArtifactShare,
   type ContentSessionRecord,
   type PageCursor,
   defaultProjectId,
@@ -87,6 +89,7 @@ import type {
   CreateProject,
   CreateStagedUpload,
   DeleteArtifact,
+  DeleteArtifactShare,
   DeleteCommentReply,
   DeleteCommentThread,
   ExchangeContentBootstrap,
@@ -103,9 +106,12 @@ import type {
   RegisterAgent,
   RenameProject,
   RestoreArtifactVersion,
+  RevokeContentAccess,
   SetProjectArchive,
+  ShareCount,
   StagedUploadGrantRecord,
   StagedUploadRepository,
+  UpsertArtifactShare,
   UpdateCommentReply,
   UpdateCommentThread,
 } from "../core/ports.js";
@@ -127,6 +133,7 @@ import type {
   ListPublicLinks,
   PublicLinkInventoryPage,
 } from "../application/public-link-administration.js";
+import {shareScopeParameters} from "./share-scope-storage.js";
 import {
   publicLinkInventoryRowSchema,
   publicLinkPageFromRows,
@@ -222,6 +229,24 @@ const gitHistoryMappingRowSchema = z.object({
   projectId: z.string(),
   repositoryName: z.string(),
   versionId: z.string(),
+});
+const sharePermissionSchema = z.enum([
+  sharePermissions.read,
+  sharePermissions.comment,
+  sharePermissions.edit,
+]);
+const artifactShareRowSchema = z.object({
+  artifactId: z.string(),
+  createdAt: z.string(),
+  createdByPrincipalId: z.string(),
+  email: z.string(),
+  permission: sharePermissionSchema,
+  projectId: z.string(),
+  updatedAt: z.string(),
+});
+const shareCountRowSchema = z.object({
+  count: z.number().int().nonnegative(),
+  email: z.string(),
 });
 const artifactRowSchema = z.object({
   accessSetting: accessSettingSchema,
@@ -1688,6 +1713,10 @@ export class PostgresArtifactRepository implements
             command.limit + 1,
           ];
       const limitPlaceholder = command.sort === "comments" ? "$8" : "$7";
+      // Appended after the limit so the existing placeholders keep their numbers.
+      queryParameters.push(...shareScopeParameters(command.shareScope));
+      const shareAllPlaceholder = `$${queryParameters.length - 1}`;
+      const shareEmailPlaceholder = `$${queryParameters.length}`;
       const rows = yield* sql.unsafe<object>(
         `SELECT * FROM (
           SELECT id, project_id AS "projectId", name,
@@ -1709,6 +1738,12 @@ export class PostgresArtifactRepository implements
           FROM artifacts
           WHERE installation_id = $1 AND project_id = $2
             AND deleted_at IS NULL
+            AND (${shareAllPlaceholder}::int = 1 OR EXISTS (
+              SELECT 1 FROM artifact_shares
+              WHERE artifact_shares.installation_id = artifacts.installation_id
+                AND artifact_shares.artifact_id = artifacts.id
+                AND artifact_shares.email = ${shareEmailPlaceholder}::text
+            ))
             AND ($3::text IS NULL
               OR strpos(search_name, $3) > 0
               OR EXISTS (
@@ -1735,6 +1770,149 @@ export class PostgresArtifactRepository implements
         command.limit,
         command.sort === "comments" ? ({commentCount}) => commentCount : null,
       );
+    }));
+  }
+
+  /** List every share of one artifact, oldest first. */
+  async listArtifactShares(
+    projectId: string,
+    artifactId: string,
+  ): Promise<readonly ArtifactShare[]> {
+    const installationId = this.#installationId;
+    return this.#database.run(Effect.gen(function*() {
+      const sql = yield* SqlClient;
+      const rows = yield* sql.unsafe<object>(
+        `SELECT artifact_id AS "artifactId", created_at AS "createdAt",
+          created_by_principal_id AS "createdByPrincipalId", email, permission,
+          project_id AS "projectId", updated_at AS "updatedAt"
+         FROM artifact_shares
+         WHERE installation_id = $1 AND project_id = $2 AND artifact_id = $3
+         ORDER BY created_at ASC, email ASC`,
+        [installationId, projectId, artifactId],
+      );
+      return z.array(artifactShareRowSchema).parse(rows);
+    }));
+  }
+
+  /** Read the share that gives one email access to one artifact, if any. */
+  async findArtifactShare(
+    artifactId: string,
+    email: string,
+  ): Promise<ArtifactShare | null> {
+    const installationId = this.#installationId;
+    return this.#database.run(Effect.gen(function*() {
+      const sql = yield* SqlClient;
+      const rows = yield* sql.unsafe<object>(
+        `SELECT artifact_id AS "artifactId", created_at AS "createdAt",
+          created_by_principal_id AS "createdByPrincipalId", email, permission,
+          project_id AS "projectId", updated_at AS "updatedAt"
+         FROM artifact_shares
+         WHERE installation_id = $1 AND artifact_id = $2 AND email = $3`,
+        [installationId, artifactId, email],
+      );
+      return artifactShareRowSchema.nullable().parse(rows[0] ?? null);
+    }));
+  }
+
+  async hasEditShare(email: string): Promise<boolean> {
+    const installationId = this.#installationId;
+    return this.#database.run(Effect.gen(function*() {
+      const sql = yield* SqlClient;
+      const rows = yield* sql.unsafe<object>(
+        `SELECT 1 AS present
+         FROM artifact_shares share
+         INNER JOIN artifacts artifact
+           ON artifact.installation_id = share.installation_id
+           AND artifact.id = share.artifact_id
+         WHERE share.installation_id = $1 AND share.email = $2
+           AND share.permission = $3 AND artifact.deleted_at IS NULL
+         LIMIT 1`,
+        [installationId, email, sharePermissions.edit],
+      );
+      return rows.length > 0;
+    }));
+  }
+
+  /** Create a share, or change the permission of the one that exists. */
+  async upsertArtifactShare(command: UpsertArtifactShare): Promise<ArtifactShare> {
+    const installationId = this.#installationId;
+    return this.#database.run(Effect.gen(function*() {
+      const sql = yield* SqlClient;
+      const rows = yield* sql.unsafe<object>(
+        `INSERT INTO artifact_shares (
+          installation_id, project_id, artifact_id, email, permission,
+          created_by_principal_id, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+        ON CONFLICT (installation_id, artifact_id, email) DO UPDATE SET
+          permission = EXCLUDED.permission,
+          updated_at = EXCLUDED.updated_at
+        RETURNING artifact_id AS "artifactId", created_at AS "createdAt",
+          created_by_principal_id AS "createdByPrincipalId", email, permission,
+          project_id AS "projectId", updated_at AS "updatedAt"`,
+        [
+          installationId,
+          command.projectId,
+          command.artifactId,
+          command.email,
+          command.permission,
+          command.createdByPrincipalId,
+          command.at,
+        ],
+      );
+      return artifactShareRowSchema.parse(rows[0]);
+    }));
+  }
+
+  /** Remove one share; report whether it existed. */
+  async deleteArtifactShare(command: DeleteArtifactShare): Promise<boolean> {
+    const installationId = this.#installationId;
+    return this.#database.run(Effect.gen(function*() {
+      const sql = yield* SqlClient;
+      const rows = yield* sql.unsafe<object>(
+        `DELETE FROM artifact_shares
+         WHERE installation_id = $1 AND project_id = $2
+           AND artifact_id = $3 AND email = $4
+         RETURNING artifact_id`,
+        [installationId, command.projectId, command.artifactId, command.email],
+      );
+      return rows.length > 0;
+    }));
+  }
+
+  /** Count the live artifacts shared with each email. */
+  async listShareCounts(): Promise<readonly ShareCount[]> {
+    const installationId = this.#installationId;
+    return this.#database.run(Effect.gen(function*() {
+      const sql = yield* SqlClient;
+      const rows = yield* sql.unsafe<object>(
+        `SELECT share.email AS email, COUNT(*)::int AS count
+         FROM artifact_shares share
+         INNER JOIN artifacts artifact
+           ON artifact.installation_id = share.installation_id
+           AND artifact.id = share.artifact_id
+         WHERE share.installation_id = $1 AND artifact.deleted_at IS NULL
+         GROUP BY share.email`,
+        [installationId],
+      );
+      return z.array(shareCountRowSchema).parse(rows);
+    }));
+  }
+
+  /** Delete the content sessions and bootstraps one person holds. */
+  async revokeContentAccess(command: RevokeContentAccess): Promise<void> {
+    const installationId = this.#installationId;
+    return this.#database.run(Effect.gen(function*() {
+      const sql = yield* SqlClient;
+      yield* sql.withTransaction(Effect.forEach(
+        ["content_sessions", "content_bootstraps"] as const,
+        (table) => sql.unsafe(
+          `DELETE FROM ${table}
+           WHERE installation_id = $1 AND principal_id = $2
+             AND ($3::text IS NULL OR artifact_id = $3)`,
+          [installationId, command.principalId, command.artifactId],
+        ),
+        {discard: true},
+      ));
     }));
   }
 

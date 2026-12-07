@@ -30,6 +30,11 @@ import {
   type ArtifactManagementDependencies,
   ArtifactManagementService,
 } from "../application/artifact-management.js";
+import {ArtifactAccessService} from "../application/artifact-access.js";
+import {
+  type ArtifactSharingDependencies,
+  ArtifactSharingService,
+} from "../application/artifact-sharing.js";
 import { AuthorizationService } from "../application/authorization.js";
 import {
   type CompareArtifactDependencies,
@@ -210,7 +215,9 @@ export function createApplicationLayer(
   | AgentDispatchService
   | AuthenticationService
   | ArtifactCommentService
+  | ArtifactAccessService
   | ArtifactManagementService
+  | ArtifactSharingService
   | AuthorizationService
   | CompareArtifactService
   | ContentAccessService
@@ -474,6 +481,53 @@ export function createApplicationLayer(
         try: () => adapters.repository.readProjectGitHistorySetting(projectId),
         catch: (cause) => repositoryFailure("readProjectGitHistorySetting", cause),
       }),
+    },
+  };
+  const accessRepository = {
+    findArtifactShare: (artifactId: string, email: string) =>
+      Effect.tryPromise({
+        try: () => adapters.repository.findArtifactShare(artifactId, email),
+        catch: (cause) => repositoryFailure("findArtifactShare", cause),
+      }),
+    hasEditShare: (email: string) =>
+      Effect.tryPromise({
+        try: () => adapters.repository.hasEditShare(email),
+        catch: (cause) => repositoryFailure("hasEditShare", cause),
+      }),
+  };
+  const sharingDependencies: ArtifactSharingDependencies = {
+    clock,
+    repository: {
+      deleteArtifactShare: (command) =>
+        Effect.tryPromise({
+          try: () => adapters.repository.deleteArtifactShare(command),
+          catch: (cause) => repositoryFailure("deleteArtifactShare", cause),
+        }),
+      findArtifact: (projectId, artifactId) =>
+        Effect.tryPromise({
+          try: () => adapters.repository.findArtifact(projectId, artifactId),
+          catch: (cause) => repositoryFailure("findArtifact", cause),
+        }),
+      listArtifactShares: (projectId, artifactId) =>
+        Effect.tryPromise({
+          try: () => adapters.repository.listArtifactShares(projectId, artifactId),
+          catch: (cause) => repositoryFailure("listArtifactShares", cause),
+        }),
+      listShareCounts: () =>
+        Effect.tryPromise({
+          try: () => adapters.repository.listShareCounts(),
+          catch: (cause) => repositoryFailure("listShareCounts", cause),
+        }),
+      revokeContentAccess: (command) =>
+        Effect.tryPromise({
+          try: () => adapters.repository.revokeContentAccess(command),
+          catch: (cause) => repositoryFailure("revokeContentAccess", cause),
+        }),
+      upsertArtifactShare: (command) =>
+        Effect.tryPromise({
+          try: () => adapters.repository.upsertArtifactShare(command),
+          catch: (cause) => repositoryFailure("upsertArtifactShare", cause),
+        }),
     },
   };
   const managementDependencies: ArtifactManagementDependencies = {
@@ -768,6 +822,7 @@ export function createApplicationLayer(
       principalCapabilities.manageProjects,
       principalCapabilities.publishAnyArtifact,
       principalCapabilities.readArtifacts,
+      principalCapabilities.shareArtifacts,
       principalCapabilities.writeComments,
     ],
     displayName: "Local",
@@ -789,6 +844,17 @@ export function createApplicationLayer(
     localBootstrapCredential: adapters.localBootstrapCredential,
     localLoginAttemptLifetimeMilliseconds: 60 * 1_000,
     protectBootstrapAdministrator: adapters.protectBootstrapAdministrator,
+    revokeMemberContentAccess: (memberId) =>
+      Effect.tryPromise({
+        try: () => adapters.repository.revokeContentAccess({
+          artifactId: null,
+          principalId: memberId,
+        }),
+        catch: (cause) => new IdentityRepositoryFailure({
+          cause,
+          operation: "revokeMemberContentAccess",
+        }),
+      }),
     repository: {
       activateMember: (installationId, memberId, updatedAt) =>
         identityEffectWithNotFound(
@@ -1052,8 +1118,14 @@ export function createApplicationLayer(
   const authorizationLayer = AuthorizationService.layer({
     installationId: adapters.installationId,
   });
+  const accessLayer = ArtifactAccessService.layer(accessRepository);
   const projectLayer = ProjectManagementService.layer(projectDependencies).pipe(
     Layer.provideMerge(authorizationLayer),
+  );
+  const sharingLayer = ArtifactSharingService.layer(sharingDependencies).pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(authorizationLayer, identityLayer, projectLayer),
+    ),
   );
   const projectGitHistoryLayer = ProjectGitHistoryService.layer(
     projectGitHistoryDependencies,
@@ -1063,10 +1135,15 @@ export function createApplicationLayer(
   ).pipe(Layer.provideMerge(Layer.mergeAll(authorizationLayer, projectLayer)));
 
   const publishLayer = PublishArtifactService.layer(publishDependencies).pipe(
-    Layer.provideMerge(authorizationLayer),
+    Layer.provideMerge(Layer.mergeAll(authorizationLayer, accessLayer)),
   );
   const stagedLayer = StagedUploadService.layer(stagedDependencies).pipe(
-    Layer.provideMerge(Layer.mergeAll(publishLayer, projectLayer)),
+    Layer.provideMerge(Layer.mergeAll(
+      accessLayer,
+      publishLayer,
+      projectLayer,
+      sharingLayer,
+    )),
   );
   const cleanupLayer = ExpiredStagingCleanupService.layer({
     clock,
@@ -1079,13 +1156,20 @@ export function createApplicationLayer(
     storage: stagedDependencies.staging,
   });
   const contentLayer = ContentAccessService.layer(contentDependencies).pipe(
-    Layer.provideMerge(Layer.mergeAll(authorizationLayer, projectLayer)),
+    Layer.provideMerge(
+      Layer.mergeAll(accessLayer, authorizationLayer, projectLayer),
+    ),
   );
   const managementLayer = ArtifactManagementService.layer(
     managementDependencies,
   ).pipe(
     Layer.provideMerge(
-      Layer.mergeAll(authorizationLayer, identityLayer, projectLayer),
+      Layer.mergeAll(
+        accessLayer,
+        authorizationLayer,
+        identityLayer,
+        projectLayer,
+      ),
     ),
   );
   const linked = adapters.linked;
@@ -1167,7 +1251,7 @@ export function createApplicationLayer(
     );
   const commentLayer = ArtifactCommentService.layer(commentDependencies).pipe(
     Layer.provideMerge(
-      Layer.mergeAll(authorizationLayer, projectLayer, linkedLayer),
+      Layer.mergeAll(accessLayer, authorizationLayer, projectLayer, linkedLayer),
     ),
   );
   const dispatchLayer = AgentDispatchService.layer(dispatchDependencies).pipe(
@@ -1180,8 +1264,14 @@ export function createApplicationLayer(
   );
   const comparisonLayer = CompareArtifactService.layer(
     comparisonDependencies,
-  ).pipe(Layer.provideMerge(Layer.mergeAll(authorizationLayer, projectLayer)));
+  ).pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(accessLayer, authorizationLayer, projectLayer),
+    ),
+  );
   return Layer.mergeAll(
+    accessLayer,
+    sharingLayer,
     authenticationLayer,
     commentLayer,
     dispatchLayer,

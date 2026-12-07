@@ -32,6 +32,10 @@ import {
   type AuthorizationOperations,
   AuthorizationService,
 } from "./authorization.js";
+import {
+  type ArtifactAccessOperations,
+  ArtifactAccessService,
+} from "./artifact-access.js";
 import type { ApplicationClock } from "./application-clock.js";
 import {
   type ProjectManagementFailure,
@@ -208,14 +212,20 @@ export class ContentAccessService extends Context.Service<
   ): Layer.Layer<
     ContentAccessService,
     never,
-    AuthorizationService | ProjectManagementService
+    ArtifactAccessService | AuthorizationService | ProjectManagementService
   > =>
     Layer.effect(
       ContentAccessService,
       Effect.gen(function*() {
+        const access = yield* ArtifactAccessService;
         const authorization = yield* AuthorizationService;
         const projects = yield* ProjectManagementService;
-        return makeContentAccessService(dependencies, authorization, projects);
+        return makeContentAccessService(
+          dependencies,
+          authorization,
+          projects,
+          access,
+        );
       }),
     );
 }
@@ -224,6 +234,7 @@ function makeContentAccessService(
   dependencies: ContentAccessDependencies,
   authorization: AuthorizationOperations,
   projects: ProjectManagementService["Service"],
+  access: ArtifactAccessOperations,
 ): ContentAccessOperations {
   const resolveAuthorizedTarget = Effect.fn(
     "ContentAccessService.resolveAuthorizedTarget",
@@ -250,6 +261,7 @@ function makeContentAccessService(
       command.principal,
       current.artifact,
     );
+    yield* access.requireArtifactAccess(command.principal, current.artifact, "read");
     const target = command.target.kind === "current"
       ? current.version
       : (yield* dependencies.repository.findVersionRecord(

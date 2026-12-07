@@ -19,7 +19,7 @@ import {
   type UploadIncomplete,
   type UploadNotFound,
 } from "../core/errors.js";
-import type { Principal } from "../core/identity.js";
+import {isGuestPrincipal, type Principal} from "../core/identity.js";
 import type {
   AccessSetting,
   CanonicalManifest,
@@ -38,6 +38,10 @@ import {
   type AuthorizationOperations,
   AuthorizationService,
 } from "./authorization.js";
+import {
+  type ArtifactAccessOperations,
+  ArtifactAccessService,
+} from "./artifact-access.js";
 import type { ApplicationClock } from "./application-clock.js";
 import { parseIdempotencyKey } from "./idempotency-key.js";
 import { parseArtifactTags } from "./artifact-tags.js";
@@ -164,12 +168,17 @@ export class PublishArtifactService extends Context.Service<
   /** Construct the service from application-owned publication ports. */
   static readonly layer = (
     dependencies: PublishArtifactDependencies,
-  ): Layer.Layer<PublishArtifactService, never, AuthorizationService> =>
+  ): Layer.Layer<
+    PublishArtifactService,
+    never,
+    ArtifactAccessService | AuthorizationService
+  > =>
     Layer.effect(
       PublishArtifactService,
       Effect.gen(function*() {
+        const access = yield* ArtifactAccessService;
         const authorization = yield* AuthorizationService;
-        return makePublishArtifactService(dependencies, authorization);
+        return makePublishArtifactService(dependencies, authorization, access);
       }),
     );
 }
@@ -180,6 +189,7 @@ const decodeArtifactName = Schema.decodeUnknownEffect(artifactNameSchema);
 function makePublishArtifactService(
   dependencies: PublishArtifactDependencies,
   authorization: AuthorizationOperations,
+  access: ArtifactAccessOperations,
 ): PublishArtifactOperations {
   const storeFiles = Effect.fn("PublishArtifactService.storeFiles")(
     function*(
@@ -286,9 +296,17 @@ function makePublishArtifactService(
         new ArtifactNotFound({message: "The artifact does not exist."}),
       );
     }
-    yield* authorization.requireVersionPublication(
-      command.principal,
-    );
+    if (isGuestPrincipal(command.principal)) {
+      // A guest publishes a new version of one page only, and only with an edit share.
+      yield* authorization.requireArtifactRead(command.principal);
+      yield* access.requireArtifactAccess(
+        command.principal,
+        current.artifact,
+        "edit",
+      );
+    } else {
+      yield* authorization.requireVersionPublication(command.principal);
+    }
     const idempotencyKey = yield* parseIdempotencyKey(command.idempotencyKey);
     const inputDigest = artifactVersionInputDigest({
       artifactId: command.artifactId,

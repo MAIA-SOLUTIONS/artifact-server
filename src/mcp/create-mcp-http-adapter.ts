@@ -41,14 +41,17 @@ const principalSchema = z.object({
     principalCapabilities.manageProjects,
     principalCapabilities.publishAnyArtifact,
     principalCapabilities.readArtifacts,
+    principalCapabilities.shareArtifacts,
     principalCapabilities.writeComments,
   ])),
   displayName: z.string().min(1),
+  email: z.string().min(1).optional(),
   id: z.string().min(1),
   installationId: z.string().min(1),
   kind: z.enum([principalKinds.human, principalKinds.service]),
   membershipRole: z.enum([
     membershipRoles.administrator,
+    membershipRoles.guest,
     membershipRoles.member,
   ]),
 }).strict();

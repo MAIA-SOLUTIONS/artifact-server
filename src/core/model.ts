@@ -69,6 +69,35 @@ export interface ProjectRecord {
   readonly name: string;
 }
 
+/** What a person may do on one artifact shared with their email. */
+export const sharePermissions = {
+  comment: "comment",
+  edit: "edit",
+  read: "read",
+} as const;
+
+/** One permission level of an artifact share, from read up to edit. */
+export type SharePermission =
+  (typeof sharePermissions)[keyof typeof sharePermissions];
+
+/** Rank used to compare permissions: a higher one includes every lower one. */
+export const sharePermissionRank = {
+  comment: 2,
+  edit: 3,
+  read: 1,
+} as const satisfies Record<SharePermission, number>;
+
+/** One artifact shared with one email address, whether or not that person has signed in. */
+export interface ArtifactShare {
+  readonly artifactId: string;
+  readonly createdAt: string;
+  readonly createdByPrincipalId: string;
+  readonly email: string;
+  readonly permission: SharePermission;
+  readonly projectId: string;
+  readonly updatedAt: string;
+}
+
 export interface ArtifactRecord {
   readonly accessSetting: AccessSetting;
   readonly createdAt: string;

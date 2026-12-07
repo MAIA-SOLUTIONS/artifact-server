@@ -216,6 +216,13 @@ export interface InstallationAccessDependencies {
   /** Keep the installation's local-owner member permanently active. */
   readonly protectBootstrapAdministrator: boolean;
   readonly repository: InstallationIdentityRepository;
+  /**
+   * End the content sessions a member holds. Called when a person is
+   * deactivated or becomes a guest, so open `*.pages` tabs stop serving at once.
+   */
+  readonly revokeMemberContentAccess?: (
+    memberId: string,
+  ) => Effect.Effect<void, IdentityRepositoryFailure>;
   readonly secrets: IdentitySecretProvider;
   readonly sessionLifetimeMilliseconds: number;
 }
@@ -251,6 +258,17 @@ export interface InstallationAccessOperations {
   readonly authenticateManagedApiKey: (
     credential: Redacted.Redacted,
   ) => Effect.Effect<Principal, AuthenticationRequired | IdentityRepositoryFailure>;
+  /**
+   * Return the member holding an email, admitting a guest when nobody does.
+   * Callers authorize first: sharing an artifact with an address invites it.
+   */
+  readonly ensureGuestMember: (
+    email: string,
+  ) => Effect.Effect<InstallationMember, IdentityConflict | IdentityRepositoryFailure>;
+  /** Find a member by email, active or not, for callers that authorized already. */
+  readonly findMemberByEmailAddress: (
+    email: string,
+  ) => Effect.Effect<InstallationMember | null, IdentityConflict | IdentityRepositoryFailure>;
   readonly authenticateExternalIdentity: (
     identity: ExternalIdentity,
   ) => Effect.Effect<
@@ -557,7 +575,9 @@ function makeInstallationAccessService(
         email,
         id: dependencies.ids.memberId(),
         installationId: dependencies.installationId,
-        role: bootstrap ? membershipRoles.administrator : membershipRoles.member,
+        role: bootstrap
+          ? membershipRoles.administrator
+          : policy?.role ?? membershipRoles.member,
       });
       member = yield* bootstrap || policy === null ? admission : admission.pipe(
         Effect.catchTag("IdentityConflict", (conflict) => Effect.gen(function*() {
@@ -692,6 +712,38 @@ function makeInstallationAccessService(
     });
   });
 
+  const revokeContentAccess = (memberId: string) =>
+    dependencies.revokeMemberContentAccess?.(memberId) ?? Effect.void;
+
+  const findMemberByEmailAddress = Effect.fn(
+    "InstallationAccessService.findMemberByEmailAddress",
+  )(function*(address: string) {
+    const email = yield* normalizeEmail(address);
+    return yield* dependencies.repository.findMemberByEmail(
+      dependencies.installationId,
+      email,
+    );
+  });
+
+  const ensureGuestMember = Effect.fn(
+    "InstallationAccessService.ensureGuestMember",
+  )(function*(address: string) {
+    const email = yield* normalizeEmail(address);
+    const existing = yield* dependencies.repository.findMemberByEmail(
+      dependencies.installationId,
+      email,
+    );
+    if (existing !== null) return existing;
+    return yield* dependencies.repository.admitMember({
+      createdAt: dependencies.clock.now().toISOString(),
+      displayName: email.slice(0, email.indexOf("@")) || email,
+      email,
+      id: dependencies.ids.memberId(),
+      installationId: dependencies.installationId,
+      role: membershipRoles.guest,
+    });
+  });
+
   const listMembers = Effect.fn(
     "InstallationAccessService.listMembers",
   )(function*(principal: Principal) {
@@ -731,6 +783,7 @@ function makeInstallationAccessService(
     // administrative mutation clears the whole cache instead of indexing it.
     sessionCache?.clear();
     apiKeyCache?.clear();
+    yield* revokeContentAccess(member.id);
     return member;
   });
 
@@ -786,6 +839,8 @@ function makeInstallationAccessService(
     // cache instead of indexing it (same rationale as deactivation).
     sessionCache?.clear();
     apiKeyCache?.clear();
+    // A person who becomes a guest loses the pages they reached as an owner.
+    if (role === membershipRoles.guest) yield* revokeContentAccess(member.id);
     return member;
   });
 
@@ -811,6 +866,11 @@ function makeInstallationAccessService(
     if (command.memberId !== undefined && member?.status !== memberStatuses.active) {
       return yield* Effect.fail(new IdentityNotFound({
         message: "The active member for this API key does not exist.",
+      }));
+    }
+    if (member?.role === membershipRoles.guest) {
+      return yield* Effect.fail(new IdentityConflict({
+        message: "A guest cannot hold a member-bound API key.",
       }));
     }
     const key: StoredManagedApiKey = {
@@ -909,6 +969,8 @@ function makeInstallationAccessService(
 
   return InstallationAccessService.of({
     admitMember,
+    ensureGuestMember,
+    findMemberByEmailAddress,
     authenticateExternalIdentity,
     authenticateExternalSubject,
     authenticateManagedApiKey,
@@ -935,6 +997,7 @@ function humanPrincipal(member: InstallationMember): Principal {
     authorizedByPrincipalId: null,
     capabilities: [],
     displayName: member.displayName,
+    email: member.email,
     id: member.id,
     installationId: member.installationId,
     kind: principalKinds.human,

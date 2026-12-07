@@ -6,7 +6,9 @@ import type { StagedUploadService } from "./staged-upload.js";
 import type { AuthenticationService } from "./authentication.js";
 import type { AuthorizationService } from "./authorization.js";
 import type { ContentAccessService } from "./content-access.js";
+import type { ArtifactAccessService } from "./artifact-access.js";
 import type { ArtifactCommentService } from "./artifact-comments.js";
+import type { ArtifactSharingService } from "./artifact-sharing.js";
 import type { ArtifactManagementService } from "./artifact-management.js";
 import type { CompareArtifactService } from "./compare-artifact.js";
 import type { InstallationAccessService } from "./installation-access.js";
@@ -22,8 +24,10 @@ import type {PublicLinkAdministrationService} from
 /** Application services shared by every Artifact Server entry point. */
 export type ApplicationServices =
   | AgentDispatchService
+  | ArtifactAccessService
   | ArtifactCommentService
   | ArtifactManagementService
+  | ArtifactSharingService
   | AuthenticationService
   | AuthorizationService
   | CompareArtifactService

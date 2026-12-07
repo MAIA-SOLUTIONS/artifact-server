@@ -31,6 +31,7 @@ import type {
 import {normalizeArtifactSearchText} from "../application/artifact-tags.js";
 import {
   accessSettings,
+  sharePermissions,
   agentBeaconStates,
   agentDispatchStates,
   artifactActionKinds,
@@ -64,6 +65,7 @@ import {
   type CommentThreadPage,
   type CommentThreadRecord,
   type ContentBootstrapRecord,
+  type ArtifactShare,
   type ContentSessionRecord,
   type ManifestEntry,
   type PageCursor,
@@ -97,6 +99,7 @@ import type {
   CreatePreviewLease,
   CreateStagedUpload,
   DeleteArtifact,
+  DeleteArtifactShare,
   DeleteCommentReply,
   DeleteCommentThread,
   ExchangeContentBootstrap,
@@ -117,11 +120,14 @@ import type {
   ProjectRepository,
   RenameProject,
   RestoreArtifactVersion,
+  RevokeContentAccess,
   SetProjectArchive,
+  ShareCount,
   SourceBindingRepository,
   SourceBindingWrite,
   StagedUploadGrantRecord,
   StagedUploadRepository,
+  UpsertArtifactShare,
 } from "../core/ports.js";
 import {
   agentDispatchLeaseMilliseconds,
@@ -130,6 +136,7 @@ import {
 } from "../core/publishing-limits.js";
 import { createManifest } from "../manifest/create-manifest.js";
 import {requiredSqliteSchemaVersion} from "./sqlite-schema.js";
+import {shareScopeParameters} from "./share-scope-storage.js";
 import type {
   ListPublicLinks,
   PublicLinkInventoryPage,
@@ -248,6 +255,24 @@ const artifactActionRowSchema = z.object({
   principalId: z.string(),
   projectId: z.string(),
   versionId: z.string(),
+});
+const sharePermissionSchema = z.enum([
+  sharePermissions.read,
+  sharePermissions.comment,
+  sharePermissions.edit,
+]);
+const artifactShareRowSchema = z.object({
+  artifactId: z.string(),
+  createdAt: z.string(),
+  createdByPrincipalId: z.string(),
+  email: z.string(),
+  permission: sharePermissionSchema,
+  projectId: z.string(),
+  updatedAt: z.string(),
+});
+const shareCountRowSchema = z.object({
+  count: z.number().int().nonnegative(),
+  email: z.string(),
 });
 const artifactRowSchema = z.object({
   accessSetting: accessSettingSchema,
@@ -1886,6 +1911,14 @@ export class SqliteArtifactRepository implements
             WHERE project_id = ?
               AND deleted_at IS NULL
               AND (
+                ? = 1
+                OR EXISTS (
+                  SELECT 1 FROM artifact_shares
+                  WHERE artifact_shares.artifact_id = artifacts.id
+                    AND artifact_shares.email = ?
+                )
+              )
+              AND (
                 ? IS NULL
                 OR instr(search_name, ?) > 0
                 OR EXISTS (
@@ -1909,6 +1942,7 @@ export class SqliteArtifactRepository implements
         )
         .all(
           command.projectId,
+          ...shareScopeParameters(command.shareScope),
           command.search ?? null,
           command.search ?? null,
           command.search ?? null,
@@ -1923,6 +1957,113 @@ export class SqliteArtifactRepository implements
         command.sort === "comments" ? ({commentCount}) => commentCount : null,
       );
     });
+  }
+
+  /** List every share of one live artifact, oldest first. */
+  listArtifactShares(
+    projectId: string,
+    artifactId: string,
+  ): Promise<readonly ArtifactShare[]> {
+    return Promise.resolve().then(() => z.array(artifactShareRowSchema).parse(
+      this.#database.prepare(
+        `SELECT
+          artifact_id AS artifactId, created_at AS createdAt,
+          created_by_principal_id AS createdByPrincipalId, email, permission,
+          project_id AS projectId, updated_at AS updatedAt
+         FROM artifact_shares
+         WHERE project_id = ? AND artifact_id = ?
+         ORDER BY created_at ASC, email ASC`,
+      ).all(projectId, artifactId),
+    ));
+  }
+
+  /** Read the share that gives one email access to one artifact, if any. */
+  findArtifactShare(artifactId: string, email: string): Promise<ArtifactShare | null> {
+    return Promise.resolve().then(() => {
+      const row = this.#database.prepare(
+        `SELECT
+          artifact_id AS artifactId, created_at AS createdAt,
+          created_by_principal_id AS createdByPrincipalId, email, permission,
+          project_id AS projectId, updated_at AS updatedAt
+         FROM artifact_shares
+         WHERE artifact_id = ? AND email = ?`,
+      ).get(artifactId, email);
+      return row === undefined ? null : artifactShareRowSchema.parse(row);
+    });
+  }
+
+  hasEditShare(email: string): Promise<boolean> {
+    return Promise.resolve().then(() => this.#database.prepare(
+      `SELECT 1 AS present
+       FROM artifact_shares share
+       INNER JOIN artifacts artifact ON artifact.id = share.artifact_id
+       WHERE share.email = ? AND share.permission = ? AND artifact.deleted_at IS NULL
+       LIMIT 1`,
+    ).get(email, sharePermissions.edit) !== undefined);
+  }
+
+  /** Create a share, or change the permission of the one that exists. */
+  upsertArtifactShare(command: UpsertArtifactShare): Promise<ArtifactShare> {
+    return Promise.resolve().then(() => this.#transaction(() => {
+      this.#database.prepare(
+        `INSERT INTO artifact_shares (
+          project_id, artifact_id, email, permission,
+          created_by_principal_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (artifact_id, email) DO UPDATE SET
+          permission = excluded.permission,
+          updated_at = excluded.updated_at`,
+      ).run(
+        command.projectId,
+        command.artifactId,
+        command.email,
+        command.permission,
+        command.createdByPrincipalId,
+        command.at,
+        command.at,
+      );
+      return artifactShareRowSchema.parse(this.#database.prepare(
+        `SELECT
+          artifact_id AS artifactId, created_at AS createdAt,
+          created_by_principal_id AS createdByPrincipalId, email, permission,
+          project_id AS projectId, updated_at AS updatedAt
+         FROM artifact_shares
+         WHERE artifact_id = ? AND email = ?`,
+      ).get(command.artifactId, command.email));
+    }));
+  }
+
+  /** Remove one share; report whether it existed. */
+  deleteArtifactShare(command: DeleteArtifactShare): Promise<boolean> {
+    return Promise.resolve().then(() => this.#database.prepare(
+      `DELETE FROM artifact_shares
+       WHERE project_id = ? AND artifact_id = ? AND email = ?`,
+    ).run(command.projectId, command.artifactId, command.email).changes > 0);
+  }
+
+  /** Count the live artifacts shared with each email. */
+  listShareCounts(): Promise<readonly ShareCount[]> {
+    return Promise.resolve().then(() => z.array(shareCountRowSchema).parse(
+      this.#database.prepare(
+        `SELECT share.email AS email, COUNT(*) AS count
+         FROM artifact_shares share
+         INNER JOIN artifacts artifact ON artifact.id = share.artifact_id
+         WHERE artifact.deleted_at IS NULL
+         GROUP BY share.email`,
+      ).all(),
+    ));
+  }
+
+  /** Delete the content sessions and bootstraps one person holds. */
+  revokeContentAccess(command: RevokeContentAccess): Promise<void> {
+    return Promise.resolve().then(() => this.#transaction(() => {
+      for (const table of ["content_sessions", "content_bootstraps"] as const) {
+        this.#database.prepare(
+          `DELETE FROM ${table}
+           WHERE principal_id = ? AND (? IS NULL OR artifact_id = ?)`,
+        ).run(command.principalId, command.artifactId, command.artifactId);
+      }
+    }));
   }
 
   /** List one bounded installation-wide page of active public-link artifacts. */
@@ -4924,11 +5065,30 @@ export class SqliteArtifactRepository implements
     this.#addSourceBindingColumnsIfMissing();
     this.#addGitHistoryMirrorTablesIfMissing();
     this.#addStagedUploadGrantIfMissing();
+    this.#addArtifactSharesIfMissing();
     this.#database.exec(`
       CREATE INDEX IF NOT EXISTS projects_active_created
         ON projects (archived_at, created_at, id);
     `);
     this.#database.exec(`PRAGMA user_version = ${requiredSqliteSchemaVersion};`);
+  }
+
+  /** Create the per-email share table; no existing table changes. */
+  #addArtifactSharesIfMissing(): void {
+    this.#database.exec(`
+      CREATE TABLE IF NOT EXISTS artifact_shares (
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        artifact_id TEXT NOT NULL REFERENCES artifacts(id),
+        email TEXT NOT NULL,
+        permission TEXT NOT NULL CHECK (permission IN ('read', 'comment', 'edit')),
+        created_by_principal_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (artifact_id, email)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS artifact_shares_email
+        ON artifact_shares (email);
+    `);
   }
 
   /** Give staged uploads a nullable grant digest; older uploads keep none. */

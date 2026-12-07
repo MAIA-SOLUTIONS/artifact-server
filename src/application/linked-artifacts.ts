@@ -22,7 +22,7 @@ import {
   type SourceUnreadable,
   type StagingStorageFailure,
 } from "../core/errors.js";
-import type { Principal } from "../core/identity.js";
+import {isGuestPrincipal, type Principal} from "../core/identity.js";
 import {
   accessSettings,
   type ArtifactVersion,
@@ -836,6 +836,8 @@ function makeLinkedArtifactService(
   const observeBinding = Effect.fn("LinkedArtifactService.observeBinding")(
     function*(command: LinkedArtifactReadCommand) {
       yield* authorization.requireArtifactRead(command.principal);
+      // The source path of a linked file stays with owners.
+      if (isGuestPrincipal(command.principal)) return null;
       const project = yield* resolveProject(
         command.principal,
         command.projectId,
@@ -882,6 +884,8 @@ function makeLinkedArtifactService(
       command.principal,
       current.artifact,
     );
+    // Live views read a file on the server's own machine; a share does not open them.
+    yield* authorization.requireNotGuest(command.principal);
     yield* requireBinding(project.id, command.artifactId);
     const contentToken = liveContentToken(command.artifactId);
     if (contentToken === null) {

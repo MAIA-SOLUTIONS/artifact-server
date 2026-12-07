@@ -5,6 +5,10 @@ import {
   AuthorizationService,
 } from "./authorization.js";
 import {
+  type ArtifactAccessOperations,
+  ArtifactAccessService,
+} from "./artifact-access.js";
+import {
   type ProjectManagementFailure,
   ProjectManagementService,
 } from "./project-management.js";
@@ -129,14 +133,20 @@ export class CompareArtifactService extends Context.Service<
   ): Layer.Layer<
     CompareArtifactService,
     never,
-    AuthorizationService | ProjectManagementService
+    ArtifactAccessService | AuthorizationService | ProjectManagementService
   > =>
     Layer.effect(
       CompareArtifactService,
       Effect.gen(function*() {
+        const access = yield* ArtifactAccessService;
         const authorization = yield* AuthorizationService;
         const projects = yield* ProjectManagementService;
-        return makeCompareArtifactService(dependencies, authorization, projects);
+        return makeCompareArtifactService(
+          dependencies,
+          authorization,
+          projects,
+          access,
+        );
       }),
     );
 }
@@ -145,6 +155,7 @@ function makeCompareArtifactService(
   dependencies: CompareArtifactDependencies,
   authorization: AuthorizationOperations,
   projects: ProjectManagementService["Service"],
+  access: ArtifactAccessOperations,
 ): CompareArtifactOperations {
   const requireVersion = Effect.fn("CompareArtifactService.requireVersion")(
     function*(projectId: string, artifactId: string, versionId: string) {
@@ -216,6 +227,7 @@ function makeCompareArtifactService(
         });
       }
       yield* authorization.requireArtifactRead(command.principal);
+      yield* access.requireArtifactAccess(command.principal, artifact, "read");
       const [from, to] = yield* Effect.all([
         requireVersion(project.id, artifact.id, command.fromVersionId),
         requireVersion(project.id, artifact.id, command.toVersionId),

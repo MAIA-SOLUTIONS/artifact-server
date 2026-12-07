@@ -10,6 +10,7 @@ import type {
   ArtifactState,
   ArtifactVersion,
   ArtifactRecord,
+  ArtifactShare,
   CanonicalManifest,
   CommentAuthor,
   DispatchedThreadFilter,
@@ -32,6 +33,7 @@ import type {
   RegisteredAgentKind,
   RegisteredAgentPresence,
   RegisteredAgentRecord,
+  SharePermission,
   SourceBindingRecord,
   SourceFreshness,
   StagedUpload,
@@ -184,12 +186,48 @@ export interface DeleteArtifact {
   readonly projectId: string;
 }
 
+/** Which artifacts one reader may list: every one, or only those shared with an email. */
+export type ArtifactShareScope =
+  | {readonly kind: "all"}
+  | {readonly kind: "shared_with"; readonly email: string};
+
+/** Values used to create or change the permission of one share. */
+export interface UpsertArtifactShare {
+  readonly artifactId: string;
+  readonly at: string;
+  readonly createdByPrincipalId: string;
+  readonly email: string;
+  readonly permission: SharePermission;
+  readonly projectId: string;
+}
+
+/** Values used to remove one share. */
+export interface DeleteArtifactShare {
+  readonly artifactId: string;
+  readonly email: string;
+  readonly projectId: string;
+}
+
+/** Values used to end content sessions, for one person or one person on one artifact. */
+export interface RevokeContentAccess {
+  readonly artifactId: string | null;
+  readonly principalId: string;
+}
+
+/** How many live artifacts are shared with one email. */
+export interface ShareCount {
+  readonly count: number;
+  readonly email: string;
+}
+
 /** Values used to read one bounded page of active artifacts. */
 export interface ListArtifacts {
   readonly comments: "all" | "with" | "without";
   readonly cursor: PageCursor | null;
   readonly limit: number;
   readonly projectId: string;
+  /** Artifacts outside this scope are left out of the page. */
+  readonly shareScope: ArtifactShareScope;
   /** Normalized name-substring or exact-tag search, when supplied. */
   readonly search?: string | null;
   readonly sort: "comments" | "newest";
@@ -631,7 +669,11 @@ export interface ArtifactRepository {
   changeAccessSetting(command: ChangeArtifactAccessSetting): Promise<ArtifactState>;
   changeTags(command: ChangeArtifactTags): Promise<ArtifactState>;
   deleteArtifact(command: DeleteArtifact): Promise<ArtifactDeletion>;
+  deleteArtifactShare(command: DeleteArtifactShare): Promise<boolean>;
   findArtifact(projectId: string, artifactId: string): Promise<ArtifactRecord | null>;
+  findArtifactShare(artifactId: string, email: string): Promise<ArtifactShare | null>;
+  /** Whether the email holds the edit permission on at least one live artifact. */
+  hasEditShare(email: string): Promise<boolean>;
   findArtifactForAdministration(
     projectId: string,
     artifactId: string,
@@ -660,12 +702,20 @@ export interface ArtifactRepository {
     fallback: "entry" | "none",
   ): Promise<VersionContent | null>;
   listArtifactActions(command: ListArtifactActions): Promise<ArtifactActionPage>;
+  listArtifactShares(
+    projectId: string,
+    artifactId: string,
+  ): Promise<readonly ArtifactShare[]>;
   listArtifacts(command: ListArtifacts): Promise<ArtifactPage>;
+  listShareCounts(): Promise<readonly ShareCount[]>;
   listArtifactVersions(
     projectId: string,
     artifactId: string,
   ): Promise<readonly VersionRecord[]>;
   restoreVersion(command: RestoreArtifactVersion): Promise<ArtifactState>;
+  /** End content sessions and bootstraps so a lost permission stops serving at once. */
+  revokeContentAccess(command: RevokeContentAccess): Promise<void>;
+  upsertArtifactShare(command: UpsertArtifactShare): Promise<ArtifactShare>;
 }
 
 /** Persistent capabilities required by private browser content sessions. */
