@@ -10,7 +10,7 @@ import {
   type ToolAnnotations,
   type ToolCallback,
 } from "@modelcontextprotocol/server";
-import {type Effect, Redacted} from "effect";
+import {Effect, Redacted} from "effect";
 import {z} from "zod";
 
 import {AgentDispatchService} from "../application/agent-dispatch.js";
@@ -26,6 +26,10 @@ import {
   type UpdateCommentThreadCommand,
 } from "../application/artifact-comments.js";
 import {ArtifactManagementService} from "../application/artifact-management.js";
+import {
+  ArtifactSharingService,
+  normalizeShareEmail,
+} from "../application/artifact-sharing.js";
 import {CompareArtifactService} from "../application/compare-artifact.js";
 import {ContentAccessService} from "../application/content-access.js";
 import {
@@ -50,6 +54,7 @@ import {
   commentClearScopes,
   commentThreadStates,
   dispatchedThreadFilters,
+  sharePermissions,
   type AgentDispatchRecord,
   type AgentDispatchState,
   type ArtifactVersion,
@@ -120,6 +125,21 @@ const versionIdSchema = z.string().min(1).max(200);
 const idempotencyKeySchema = z.string().min(16).max(200);
 const expectedVersionSchema = z.string().min(1).max(200);
 const tagSchema = z.string().min(1).max(200);
+const sharePermissionSchema = z.enum([
+  sharePermissions.read,
+  sharePermissions.comment,
+  sharePermissions.edit,
+]);
+const shareGrantSchema = z.object({
+  email: z.string().trim().min(3).max(320),
+  permission: sharePermissionSchema,
+}).strict();
+const artifactShareSchema = z.object({
+  createdAt: z.string(),
+  email: z.string(),
+  permission: sharePermissionSchema,
+  updatedAt: z.string(),
+}).strict();
 const declaredFileSchema = z.object({
   mediaType: z.string().trim().min(1).max(200),
   path: z.string().min(1).max(1_024),
@@ -1257,6 +1277,9 @@ export function createArtifactMcpServer(
             ),
             kind: z.literal("new_artifact"),
             name: z.string().min(1).max(200),
+            share: z.array(shareGrantSchema).max(200).default([]).describe(
+              "People to share the new artifact with as it is published, by email and permission (read, comment, or edit). Needs the right to share.",
+            ),
             tags: z.array(tagSchema).max(20).default([]),
           }).strict(),
           z.object({
@@ -1278,7 +1301,15 @@ export function createArtifactMcpServer(
             idempotencyKey,
             principal: identity.principal,
             projectId,
-            target,
+            target: target.kind === "new_artifact"
+              ? {
+                accessSetting: target.accessSetting,
+                kind: target.kind,
+                name: target.name,
+                shares: target.share,
+                tags: target.tags,
+              }
+              : target,
             uploadId,
           })
         ),
@@ -1364,6 +1395,119 @@ export function createArtifactMcpServer(
         replayed: state.replayed,
         version: state.version,
       };
+    }),
+  );
+
+  registerNudgedTool(
+    "artifact_share_list",
+    {
+      title: "List who an artifact is shared with",
+      description:
+        "List the people one artifact is shared with by email, each with a permission: read (see the page and its versions), comment (also read and write comments), or edit (also publish a new version of this page). Owners always have full access and are not listed. Needs the right to share.",
+      inputSchema: z.object({
+        artifactId: artifactIdSchema,
+        projectId: optionalProjectIdSchema,
+      }).strict(),
+      outputSchema: z.object({
+        artifactId: z.string(),
+        shares: z.array(artifactShareSchema),
+      }).strict(),
+      annotations: readOnlyAnnotations,
+    },
+    async ({artifactId, projectId}) => toolResult(async () => {
+      const shares = await runMcpApplicationEffect(
+        dependencies,
+        ArtifactSharingService.use((sharing) =>
+          sharing.listShares({artifactId, principal: identity.principal, projectId})
+        ),
+      );
+      return {
+        artifactId,
+        shares: shares.map(({createdAt, email, permission, updatedAt}) => ({
+          createdAt,
+          email,
+          permission,
+          updatedAt,
+        })),
+      };
+    }),
+  );
+
+  registerNudgedTool(
+    "artifact_share_set",
+    {
+      title: "Share an artifact with a person",
+      description:
+        "Give one email address access to one artifact, or change the permission it already has, without removing and adding it again. The person need not have signed in yet; the share follows their email. Permissions: read, comment, edit. Needs the right to share.",
+      inputSchema: z.object({
+        artifactId: artifactIdSchema,
+        email: z.string().trim().min(3).max(320),
+        permission: sharePermissionSchema,
+        projectId: optionalProjectIdSchema,
+      }).strict(),
+      outputSchema: z.object({
+        artifactId: z.string(),
+        share: artifactShareSchema,
+      }).strict(),
+      annotations: idempotentWriteAnnotations,
+    },
+    async ({artifactId, email, permission, projectId}) => toolResult(async () => {
+      const share = await runMcpApplicationEffect(
+        dependencies,
+        Effect.gen(function*() {
+          const normalized = yield* normalizeShareEmail(email);
+          return yield* (yield* ArtifactSharingService).setShare({
+            artifactId,
+            email: normalized,
+            permission,
+            principal: identity.principal,
+            projectId,
+          });
+        }),
+      );
+      return {
+        artifactId,
+        share: {
+          createdAt: share.createdAt,
+          email: share.email,
+          permission: share.permission,
+          updatedAt: share.updatedAt,
+        },
+      };
+    }),
+  );
+
+  registerNudgedTool(
+    "artifact_share_remove",
+    {
+      title: "Stop sharing an artifact with a person",
+      description:
+        "Remove one email address from one artifact's shares. The person loses access at once, including pages they already have open. Needs the right to share.",
+      inputSchema: z.object({
+        artifactId: artifactIdSchema,
+        email: z.string().trim().min(3).max(320),
+        projectId: optionalProjectIdSchema,
+      }).strict(),
+      outputSchema: z.object({
+        artifactId: z.string(),
+        email: z.string(),
+        removed: z.literal(true),
+      }).strict(),
+      annotations: destructiveWriteAnnotations,
+    },
+    async ({artifactId, email, projectId}) => toolResult(async () => {
+      await runMcpApplicationEffect(
+        dependencies,
+        ArtifactSharingService.use((sharing) =>
+          sharing.removeShare({
+            artifactId,
+            email,
+            principal: identity.principal,
+            projectId,
+          })
+        ),
+      );
+      return {artifactId, email: email.trim().toLowerCase(), removed: true as const};
     }),
   );
 
@@ -2330,6 +2474,7 @@ function agentInstructions(mode: "local" | "remote"): string {
     "Start with artifact_capabilities when you do not know this installation's limits.",
     "Artifacts belong to projects. Omit projectId only when the installation has one active project; otherwise call project_list and choose explicitly.",
     "For publishing, inspect the selected file or finished directory on the client, compute each relative path, byte length, media type, and SHA-256 fingerprint, call artifact_create_upload, PUT the exact bytes to every returned uploadUrl with Authorization: Bearer <uploadGrant.token>, then call artifact_commit_upload. The upload grant works only for that upload; never print it or repeat it in chat.",
+    "To give specific people access, pass share: [{email, permission}] in artifact_commit_upload's new_artifact target, or use artifact_share_list, artifact_share_set, and artifact_share_remove on an existing artifact. Permissions are read (see the page), comment (also comment), and edit (also publish a new version of that page). Sharing needs the right to share; a person need not have signed in yet.",
     "After publishing, always give the user links.review first so they can see the exact version full screen and comment. Mention links.version second when the raw artifact is useful. Do not put content bootstrap URLs or credentials in chat.",
     "When publishing a new version, first call artifact_get and pass its current version ID as expectedCurrentVersionId. On conflict, inspect the new current version before retrying.",
     "Use a stable application idempotency key when retrying the same mutation. Use a new key only for an intentional new operation.",

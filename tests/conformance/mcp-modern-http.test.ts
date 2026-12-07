@@ -208,6 +208,9 @@ describe("modern MCP HTTP", () => {
       "artifact_commit_upload",
       "artifact_set_visibility",
       "artifact_set_tags",
+      "artifact_share_list",
+      "artifact_share_set",
+      "artifact_share_remove",
       "artifact_restore_version",
       "artifact_delete",
       "artifact_link",
@@ -768,6 +771,94 @@ describe("modern MCP HTTP", () => {
     expect(unarchived.structuredContent).toMatchObject({
       project: {archivedAt: null, id: project.id},
     });
+  });
+
+  test("SHR-009-B SHR-009-F: MCP shares a new artifact at commit, then lists, changes, and removes shares", async () => {
+    expect.hasAssertions();
+    const bytes = new TextEncoder().encode("Shared through MCP\n");
+    const upload = createUploadResultSchema.parse((await callTool(
+      server,
+      installation.apiToken,
+      {
+        arguments: {
+          entryPath: "proof.txt",
+          files: [declaredMcpFile("proof.txt", "text/plain", bytes)],
+        },
+        name: "artifact_create_upload",
+      },
+    )).structuredContent);
+    await uploadMcpFiles(upload, new Map([["proof.txt", bytes]]));
+    const committed = publicationCommitResultSchema.parse((await callTool(
+      server,
+      installation.apiToken,
+      {
+        arguments: {
+          idempotencyKey: "mcp-share-at-commit-0001",
+          target: {
+            kind: "new_artifact",
+            name: "MCP shared proof",
+            share: [
+              {email: "Anna@Example.test", permission: "comment"},
+              {email: "bob@example.test", permission: "read"},
+            ],
+          },
+          uploadId: upload.uploadId,
+        },
+        name: "artifact_commit_upload",
+      },
+    )).structuredContent);
+
+    const sharesSchema = z.object({
+      artifactId: z.string(),
+      shares: z.array(z.object({
+        email: z.string(),
+        permission: z.enum(["read", "comment", "edit"]),
+      }).loose()),
+    });
+    const listed = sharesSchema.parse((await callTool(server, installation.apiToken, {
+      arguments: {artifactId: committed.artifact.id},
+      name: "artifact_share_list",
+    })).structuredContent);
+    expect(listed.shares.map(({email, permission}) => `${email}:${permission}`).toSorted())
+      .toEqual(["anna@example.test:comment", "bob@example.test:read"]);
+
+    const changed = await callTool(server, installation.apiToken, {
+      arguments: {
+        artifactId: committed.artifact.id,
+        email: "bob@example.test",
+        permission: "edit",
+      },
+      name: "artifact_share_set",
+    });
+    expect(changed.structuredContent).toMatchObject({
+      share: {email: "bob@example.test", permission: "edit"},
+    });
+    const removed = await callTool(server, installation.apiToken, {
+      arguments: {artifactId: committed.artifact.id, email: "ANNA@example.test"},
+      name: "artifact_share_remove",
+    });
+    expect(removed.structuredContent).toMatchObject({
+      email: "anna@example.test",
+      removed: true,
+    });
+    const after = sharesSchema.parse((await callTool(server, installation.apiToken, {
+      arguments: {artifactId: committed.artifact.id},
+      name: "artifact_share_list",
+    })).structuredContent);
+    expect(after.shares).toEqual([
+      expect.objectContaining({email: "bob@example.test", permission: "edit"}),
+    ]);
+
+    const invalid = await callTool(server, installation.apiToken, {
+      arguments: {
+        artifactId: committed.artifact.id,
+        email: "not-an-email",
+        permission: "read",
+      },
+      name: "artifact_share_set",
+    });
+    expect(invalid.isError).toBe(true);
+    expect(invalid.content[0]?.text).toContain("INVALID_INPUT");
   });
 
   test("external credentials use the same installation and capability policy as HTTP", async () => {
