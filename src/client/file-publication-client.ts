@@ -183,12 +183,19 @@ export type FilePublicationFailure =
 /** Result returned after a staged upload commits an immutable version. */
 export type FilePublicationResult = typeof publishResponseSchema.Type;
 
+/** One person a new artifact is shared with as it is published. */
+export interface FilePublicationShare {
+  readonly email: string;
+  readonly permission: "comment" | "edit" | "read";
+}
+
 /** Target selected by a file-first publication caller. */
 export type FilePublicationTarget =
   | {
     readonly accessSetting: "account_required" | "public_link";
     readonly kind: "new_artifact";
     readonly name?: string;
+    readonly share?: readonly FilePublicationShare[];
     readonly tags: readonly string[];
   }
   | {
@@ -263,6 +270,7 @@ type CommitPublicationTarget =
     readonly accessSetting: "account_required" | "public_link";
     readonly kind: "new_artifact";
     readonly name: string;
+    readonly share?: readonly FilePublicationShare[];
     readonly tags: readonly string[];
   }
   | {
@@ -385,14 +393,17 @@ function effectiveCommitTarget(
   target: FilePublicationTarget,
   defaultName: string,
 ): CommitPublicationTarget {
-  return target.kind === "new_artifact"
-    ? {
-      accessSetting: target.accessSetting,
-      kind: target.kind,
-      name: target.name ?? defaultName,
-      tags: target.tags,
-    }
-    : target;
+  if (target.kind !== "new_artifact") return target;
+  const base = {
+    accessSetting: target.accessSetting,
+    kind: target.kind,
+    name: target.name ?? defaultName,
+    tags: target.tags,
+  };
+  // WHY: an absent list keeps the operation digest of publications made before sharing existed.
+  return target.share === undefined || target.share.length === 0
+    ? base
+    : {...base, share: target.share};
 }
 
 /** Infer a deterministic browser media type from one file name. */

@@ -385,6 +385,73 @@ describe("local Artifact Server CLI", () => {
       await rm(parentDirectory, {force: true, recursive: true});
     }
   }, publicationTestTimeoutMilliseconds);
+
+  test("SHR-010-B SHR-010-F: publishes with --share, refuses a malformed share, and refuses --share on a new version", async () => {
+    const parentDirectory = await mkdtemp(path.join(tmpdir(), "artifact-server-share-cli-"));
+    const dataDirectory = path.join(parentDirectory, "data");
+    const pagePath = path.join(parentDirectory, "page.html");
+    await writeFile(pagePath, "<!doctype html><title>Shared from the CLI</title>");
+    const port = await availablePort();
+    const server = startCli(dataDirectory, port);
+    try {
+      await waitForReady(server, port);
+      const origin = `http://127.0.0.1:${port}`;
+      const published = await runPublishCliToExit([
+        pagePath,
+        "--data",
+        dataDirectory,
+        "--server",
+        origin,
+        "--share",
+        "Anna@Example.test:comment",
+        "--share",
+        "bob@example.test:read",
+      ]);
+      expect(published.exitCode).toBe(0);
+      const publication = publicationSchema.parse(JSON.parse(published.output));
+      const token = (await readFile(path.join(dataDirectory, "local-api-token"), "utf8")).trim();
+      const shares = await fetch(
+        `${origin}/api/v1/artifacts/${publication.artifact.id}/shares`,
+        {headers: {Authorization: `Bearer ${token}`}},
+      );
+      expect(shares.status).toBe(200);
+      const body = z.object({
+        shares: z.array(z.object({email: z.string(), permission: z.string()})),
+      }).parse(await shares.json());
+      expect(body.shares.map(({email, permission}) => `${email}:${permission}`).toSorted())
+        .toEqual(["anna@example.test:comment", "bob@example.test:read"]);
+
+      const malformed = await runPublishCliToExit([
+        pagePath,
+        "--data",
+        dataDirectory,
+        "--server",
+        origin,
+        "--share",
+        "anna@example.test:owner",
+      ]);
+      expect(malformed.exitCode).not.toBe(0);
+      expect(malformed.output).toContain("--share expects email:permission");
+
+      const onVersion = await runPublishCliToExit([
+        pagePath,
+        "--data",
+        dataDirectory,
+        "--server",
+        origin,
+        "--artifact",
+        publication.artifact.id,
+        "--expected-version",
+        publication.version.id,
+        "--share",
+        "anna@example.test:read",
+      ]);
+      expect(onVersion.exitCode).not.toBe(0);
+      expect(onVersion.output).toContain("apply only when creating a new artifact");
+    } finally {
+      await rm(parentDirectory, {force: true, recursive: true});
+    }
+  }, publicationTestTimeoutMilliseconds);
 });
 
 function startCli(

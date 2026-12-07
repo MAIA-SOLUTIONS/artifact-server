@@ -7,6 +7,8 @@ import {Effect} from "effect";
 import {
   type FilePublicationFailure,
   type FilePublicationIntent,
+  type FilePublicationShare,
+  type FilePublicationTarget,
   type FilePublicationResult,
   prepareFilePublication,
   type PreparedFilePublication,
@@ -31,6 +33,7 @@ interface PublishOptions {
   readonly profileData: string;
   readonly routing: "spa" | "static";
   readonly server?: string;
+  readonly share: readonly string[];
   readonly tag: readonly string[];
   readonly tokenFile?: string;
 }
@@ -77,6 +80,14 @@ export function configurePublishCommand(
     .addOption(
       new Option("--tag <tag>", "tag for a new artifact; repeat for more tags")
         .argParser(collectTag)
+        .default([]),
+    )
+    .addOption(
+      new Option(
+        "--share <email:permission>",
+        "share a new artifact with a person (permission: read, comment, or edit); repeat for more people",
+      )
+        .argParser(collectShare)
         .default([]),
     )
     .addOption(new Option("--artifact <id>", "artifact ID when publishing a new version"))
@@ -142,9 +153,12 @@ function publicationCommand(
         routingMode: options.routing,
       };
   if (options.artifact !== undefined && options.expectedVersion !== undefined) {
-    if (options.name !== undefined || options.public || options.tag.length > 0) {
+    if (
+      options.name !== undefined || options.public || options.tag.length > 0 ||
+      options.share.length > 0
+    ) {
       throw new Error(
-        "--name, --public, and --tag apply only when creating a new artifact.",
+        "--name, --public, --tag, and --share apply only when creating a new artifact.",
       );
     }
     return withEntryPath({
@@ -157,21 +171,17 @@ function publicationCommand(
     }, options.entry);
   }
 
-  const target = options.name === undefined
-    ? {
-      accessSetting: options.public ? "public_link" as const : "account_required" as const,
-      kind: "new_artifact" as const,
-      tags: options.tag,
-    }
-    : {
-      accessSetting: options.public ? "public_link" as const : "account_required" as const,
-      kind: "new_artifact" as const,
-      name: options.name,
-      tags: options.tag,
-    };
+  const shares = options.share.map(parseShare);
+  const target: Extract<FilePublicationTarget, {readonly kind: "new_artifact"}> = {
+    accessSetting: options.public ? "public_link" : "account_required",
+    kind: "new_artifact",
+    tags: options.tag,
+  };
+  const withName = options.name === undefined ? target : {...target, name: options.name};
+  const withShares = shares.length === 0 ? withName : {...withName, share: shares};
   return withEntryPath({
     ...common,
-    target,
+    target: withShares,
   }, options.entry);
 }
 
@@ -214,6 +224,26 @@ async function preparePublication(
 
 function collectTag(value: string, previous: readonly string[]): readonly string[] {
   return [...previous, value];
+}
+
+function collectShare(value: string, previous: readonly string[]): readonly string[] {
+  return [...previous, value];
+}
+
+const sharePermissionNames = ["read", "comment", "edit"] as const;
+
+/** Read one `email:permission` value; the permission follows the last colon. */
+export function parseShare(value: string): FilePublicationShare {
+  const separator = value.lastIndexOf(":");
+  const email = separator < 0 ? "" : value.slice(0, separator).trim();
+  const permission = separator < 0 ? "" : value.slice(separator + 1).trim();
+  const known = sharePermissionNames.find((name) => name === permission);
+  if (email === "" || !email.includes("@") || known === undefined) {
+    throw new Error(
+      `--share expects email:permission with a permission of ${sharePermissionNames.join(", ")}; received "${value}".`,
+    );
+  }
+  return {email, permission: known};
 }
 
 function withEntryPath(
