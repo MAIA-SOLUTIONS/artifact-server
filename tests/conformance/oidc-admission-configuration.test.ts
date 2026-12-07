@@ -73,6 +73,21 @@ describe("OIDC automatic-admission configuration", () => {
     });
   });
 
+  test("SHR-007-F: the role given to an admitted person is member unless set to guest", async () => {
+    const enabled = {...environment, ARTIFACT_SERVER_OIDC_AUTO_ADMIT: "true"};
+    expect((await loadOidcConfiguration(enabled))?.externalIdentityAdmissionPolicy)
+      .not.toHaveProperty("role", "guest");
+    expect(await loadOidcConfiguration({
+      ...enabled,
+      ARTIFACT_SERVER_OIDC_AUTO_ADMIT_ROLE: " guest ",
+    })).toMatchObject({externalIdentityAdmissionPolicy: {role: "guest"}});
+    await Promise.all(["administrator", "owner", "Guest"].map((role) =>
+      expect(loadOidcConfiguration({
+        ...enabled,
+        ARTIFACT_SERVER_OIDC_AUTO_ADMIT_ROLE: role,
+      })).rejects.toThrow("ARTIFACT_SERVER_OIDC_AUTO_ADMIT_ROLE")));
+  });
+
   test.each(["TRUE", "False", "1", "yes", " true", ""])(
     "AUTH-032: rejects nonliteral auto-admission switch %j",
     async (switchValue) => {

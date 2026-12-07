@@ -15,6 +15,7 @@ import {runCliEffect} from "./run-cli-effect.js";
 const oidcEnvironmentSchema = z.object({
   ARTIFACT_SERVER_BOOTSTRAP_ADMIN_EMAIL: z.email().optional(),
   ARTIFACT_SERVER_OIDC_AUTO_ADMIT: z.string().optional(),
+  ARTIFACT_SERVER_OIDC_AUTO_ADMIT_ROLE: z.string().optional(),
   ARTIFACT_SERVER_OIDC_ALLOWED_EMAIL_DOMAINS: z.string().optional(),
   ARTIFACT_SERVER_OIDC_CLIENT_ID: z.string().min(1).optional(),
   ARTIFACT_SERVER_OIDC_ISSUER: z.string().min(1).optional(),
@@ -49,6 +50,7 @@ export async function loadOidcConfiguration(
     parsed.ARTIFACT_SERVER_OIDC_ISSUER === undefined &&
     parsed.ARTIFACT_SERVER_OIDC_SCOPES === undefined &&
     parsed.ARTIFACT_SERVER_OIDC_AUTO_ADMIT === undefined &&
+    parsed.ARTIFACT_SERVER_OIDC_AUTO_ADMIT_ROLE === undefined &&
     parsed.ARTIFACT_SERVER_OIDC_ALLOWED_EMAIL_DOMAINS === undefined
   ) {
     return null;
@@ -72,6 +74,7 @@ export async function loadOidcConfiguration(
     issuer,
     parsed.ARTIFACT_SERVER_OIDC_AUTO_ADMIT,
     parsed.ARTIFACT_SERVER_OIDC_ALLOWED_EMAIL_DOMAINS,
+    parsed.ARTIFACT_SERVER_OIDC_AUTO_ADMIT_ROLE,
   );
   const configuration: OidcConfiguration = {
     applicationOrigin: requireString(parsed.ARTIFACT_SERVER_ORIGIN),

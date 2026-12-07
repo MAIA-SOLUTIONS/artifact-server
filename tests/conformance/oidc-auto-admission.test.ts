@@ -24,7 +24,7 @@ import {
 const administratorEmail = "administrator@example.test";
 const clientSecret = "oidc-admission-test-client-secret";
 const sessionSchema = z.object({
-  principal: z.object({id: z.string(), membershipRole: z.enum(["administrator", "member"])}),
+  principal: z.object({id: z.string(), membershipRole: z.enum(["administrator", "guest", "member"])}),
 });
 const memberSchema = z.object({member: z.object({id: z.string()})});
 const countSchema = z.object({total: z.number()});
@@ -54,6 +54,7 @@ describe("OIDC automatic browser admission", () => {
   async function startServer(
     allowedEmailDomains: readonly string[] | null = [],
     policyProvider = `oidc:${provider.issuer}`,
+    role?: "guest" | "member",
   ): Promise<RunningTestServer> {
     const port = await reserveLoopbackPort();
     const applicationOrigin = `http://127.0.0.1:${port}`;
@@ -71,7 +72,9 @@ describe("OIDC automatic browser admission", () => {
       port,
     };
     if (allowedEmailDomains !== null) {
-      Object.assign(options, {externalIdentityAdmissionPolicy: {provider: policyProvider, allowedEmailDomains}});
+      const policy = {allowedEmailDomains, provider: policyProvider};
+      if (role !== undefined) Object.assign(policy, {role});
+      Object.assign(options, {externalIdentityAdmissionPolicy: policy});
     }
     server = await startTestServer(installation, options);
     return server;
@@ -103,6 +106,27 @@ describe("OIDC automatic browser admission", () => {
     expect(denied.status).toBe(403);
     expect(denied.headers.getSetCookie()).toEqual([]);
     expect(rowCount(installation, "installation_members")).toBe(1);
+  });
+
+  test("SHR-007-B: a configured admission role makes the first login a guest who sees nothing yet", async () => {
+    const running = await startServer([], `oidc:${provider.issuer}`, "guest");
+    await bootstrap(running);
+    provider.claims.email = "Greg@Example.test";
+    provider.claims.subject = "guest-subject";
+    const admitted = await login(running);
+    expect(admitted.status).toBe(303);
+    const guest = await principal(running, admitted);
+    expect(guest.membershipRole).toBe("guest");
+    const listed = await fetch(`${running.baseUrl}/api/v1/artifacts`, {
+      headers: {Cookie: applicationCookies(admitted).header},
+    });
+    expect(listed.status).toBe(200);
+    expect(z.object({artifacts: z.array(z.unknown())}).parse(await listed.json()).artifacts)
+      .toEqual([]);
+    const members = await fetch(`${running.baseUrl}/api/v1/members`, {
+      headers: {Cookie: applicationCookies(admitted).header},
+    });
+    expect(members.status).toBe(403);
   });
 
   test("AUTH-032-B: enabled browser admission creates a normal member and reuses its identity", async () => {
