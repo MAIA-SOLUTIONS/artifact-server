@@ -64,14 +64,20 @@ test.describe("Sharing a page with a person", () => {
         name: "Count fixture",
       })).body;
       await localLogin(fixture);
-      const shared = await fixture.page.request.put(
-        `${fixture.server.baseUrl}/api/v1/artifacts/${published.artifact.id}/shares`,
-        {
-          data: {email: guestEmail, permission: "read"},
-          headers: {"X-CSRF-Token": await csrfToken(fixture.page)},
-        },
-      );
-      expect(shared.status()).toBe(200);
+      // WHY: une mutation doit porter Origin et Sec-Fetch-Site de l'application ; page.request n'envoie ni l'un ni l'autre (403).
+      const sharedStatus = await fixture.page.evaluate(async (input) => {
+        const response = await fetch(input.url, {
+          body: JSON.stringify({email: input.email, permission: "read"}),
+          headers: {"content-type": "application/json", "X-CSRF-Token": input.token},
+          method: "PUT",
+        });
+        return response.status;
+      }, {
+        email: guestEmail,
+        token: await csrfToken(fixture.page),
+        url: `${fixture.server.baseUrl}/api/v1/artifacts/${published.artifact.id}/shares`,
+      });
+      expect(sharedStatus).toBe(200);
 
       await fixture.page.goto(`${fixture.server.baseUrl}/review/settings/members`);
       const row = fixture.page.getByRole("row").filter({hasText: guestEmail});
