@@ -951,25 +951,30 @@ function ArtifactReview({
     }
   };
 
+  const directHuman = session.principal.kind === "human"
+    && session.principal.authorizedByPrincipalId === null;
+  // A guest reaches only the artifacts shared with them, at the shared permission.
+  const guest = directHuman && session.principal.membershipRole === "guest";
+  const fullHuman = directHuman && !guest;
   const canComment = selectedProject?.archivedAt === null
     && (
-      (
-        session.principal.kind === "human"
-        && session.principal.authorizedByPrincipalId === null
+      fullHuman
+      || (
+        guest
+        && (details?.viewerPermission === "comment" || details?.viewerPermission === "edit")
       )
       || session.principal.capabilities.includes("comment:write")
     );
-  const canManageProjects = (
-    session.principal.kind === "human"
-    && session.principal.authorizedByPrincipalId === null
-  ) || session.principal.capabilities.includes("project:manage");
+  const canManageProjects = fullHuman
+    || session.principal.capabilities.includes("project:manage");
   const canManageArtifacts = selectedProject?.archivedAt === null && (
-    (
-      session.principal.kind === "human"
-      && session.principal.authorizedByPrincipalId === null
-    )
+    fullHuman
     || session.principal.capabilities.includes("artifact:manage:any")
   );
+  const canShareArtifacts = (
+    directHuman && session.principal.membershipRole === "administrator"
+  ) || session.principal.capabilities.includes("artifact:manage:any")
+    || session.principal.capabilities.includes("artifact:share");
   const canDeleteAnyComment = (
     session.principal.kind === "human"
     && session.principal.authorizedByPrincipalId === null
@@ -1517,11 +1522,15 @@ function ArtifactReview({
               description={
                 query !== "" || catalogCommentFilter !== "all" || catalogTagFilters.length > 0
                   ? "Try clearing a filter or using a wider search."
+                  : guest
+                  ? "An owner can share a page with you by email; it will appear here."
                   : "Publish from the CLI to populate this project."
               }
               title={
                 query !== "" || catalogCommentFilter !== "all" || catalogTagFilters.length > 0
                   ? "No matching artifacts"
+                  : guest
+                  ? "No artifacts shared with you yet"
                   : "No artifacts yet"
               }
             />
@@ -1671,6 +1680,7 @@ function ArtifactReview({
                     <span className="as-focus-controls__count">{openCommentCount}</span>
                   </button>
                   <ReviewShareControl
+                    canManage={canShareArtifacts}
                     details={details}
                     key={`focus-share-${details?.artifact.id ?? "empty"}`}
                     onArtifactChanged={updateArtifact}
@@ -1743,6 +1753,7 @@ function ArtifactReview({
                   <ReviewCommentsInspector
                     canComment={canComment}
                     canDeleteAny={canDeleteAnyComment}
+                    canDispatch={!guest}
                     principalId={session.principal.id}
                     ref={commentsInspectorRef}
                     session={comments}
@@ -1791,6 +1802,7 @@ function ArtifactReview({
                 </span>
               </button>
               <ReviewShareControl
+                canManage={canShareArtifacts}
                 details={details}
                 key={`header-share-${details?.artifact.id ?? "empty"}`}
                 onArtifactChanged={updateArtifact}
@@ -2009,6 +2021,7 @@ function ArtifactReview({
               <ReviewCommentsInspector
                 canComment={canComment}
                 canDeleteAny={canDeleteAnyComment}
+                canDispatch={!guest}
                 principalId={session.principal.id}
                 ref={commentsInspectorRef}
                 session={comments}

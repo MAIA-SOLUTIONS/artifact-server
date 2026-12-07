@@ -552,12 +552,15 @@ export interface ReviewCommentsInspectorHandle {
 export const ReviewCommentsInspector = forwardRef<ReviewCommentsInspectorHandle, {
   readonly canDeleteAny: boolean;
   readonly canComment: boolean;
+  /** Sending comments to agents is for owners; a guest shares no agent registry. */
+  readonly canDispatch: boolean;
   readonly principalId: string;
   readonly session: ReviewCommentSession;
   readonly versionId: string | null;
 }>(function ReviewCommentsInspector({
   canDeleteAny,
   canComment,
+  canDispatch,
   principalId,
   session,
   versionId,
@@ -579,16 +582,20 @@ export const ReviewCommentsInspector = forwardRef<ReviewCommentsInspectorHandle,
   const [sentError, setSentError] = useState<Error | null>(null);
 
   const loadAgents = useCallback(async (): Promise<void> => {
+    if (!canDispatch) return;
     try {
       setAgents(await api.agentPresence());
       setAgentError(null);
     } catch (caught) {
       setAgentError(caught instanceof Error ? caught : new Error("Agent presence failed."));
     }
-  }, []);
+  }, [canDispatch]);
 
   const loadSent = useCallback(async (): Promise<void> => {
-    if (session.artifactId === null || session.projectId === "" || versionId === null) {
+    if (
+      !canDispatch || session.artifactId === null || session.projectId === ""
+      || versionId === null
+    ) {
       setSentThreads([]);
       setSentReplies(new Map());
       setDispatchByThread(new Map());
@@ -618,7 +625,7 @@ export const ReviewCommentsInspector = forwardRef<ReviewCommentsInspectorHandle,
     } finally {
       setSentLoading(false);
     }
-  }, [session.artifactId, session.projectId, versionId]);
+  }, [canDispatch, session.artifactId, session.projectId, versionId]);
 
   const reloadDispatchSurface = useCallback(async (): Promise<void> => {
     await Promise.all([session.reload(), loadSent(), loadAgents()]);
@@ -629,7 +636,7 @@ export const ReviewCommentsInspector = forwardRef<ReviewCommentsInspectorHandle,
   useEffect(() => {
     void Promise.all([loadAgents(), loadSent()]);
   }, [loadAgents, loadSent]);
-  useCommentPoll(loadAgents, session.projectId !== "");
+  useCommentPoll(loadAgents, canDispatch && session.projectId !== "");
   useCommentPoll(
     loadSent,
     view === "sent" && session.artifactId !== null && versionId !== null,
@@ -665,21 +672,23 @@ export const ReviewCommentsInspector = forwardRef<ReviewCommentsInspectorHandle,
   return (
     <div className="as-comments">
       {dispatchUndo.element}
-      <div className="as-comments__agents">
-        <div>
-          <strong>Agents</strong>
-          <span>{agentPresenceSummary(agents)}</span>
+      {canDispatch ? (
+        <div className="as-comments__agents">
+          <div>
+            <strong>Agents</strong>
+            <span>{agentPresenceSummary(agents)}</span>
+          </div>
+          <div aria-label="Agent presence" role="group">
+            {agents?.map((agent) => (
+              <PresenceAvatar agent={agent} key={agent.id} now={now} />
+            ))}
+          </div>
         </div>
-        <div aria-label="Agent presence" role="group">
-          {agents?.map((agent) => (
-            <PresenceAvatar agent={agent} key={agent.id} now={now} />
-          ))}
-        </div>
-      </div>
+      ) : null}
       {agentError === null ? null : (
         <p className="as-comments__agent-error">{agentError.message}</p>
       )}
-      {canComment ? (
+      {canComment && canDispatch ? (
         <div className="as-comments__send-all">
           <SendToAgentControl
             agents={agents}
@@ -708,7 +717,9 @@ export const ReviewCommentsInspector = forwardRef<ReviewCommentsInspectorHandle,
         <p className="as-comments__error" role="alert">{sentError.message}</p>
       )}
       <nav aria-label="Comment filters" className="as-comments__filters">
-        {(["open", "all", "resolved", "sent"] as const).map((candidate) => (
+        {(canDispatch
+          ? ["open", "all", "resolved", "sent"] as const
+          : ["open", "all", "resolved"] as const).map((candidate) => (
           <button
             aria-pressed={view === candidate}
             className="as-button"
@@ -795,7 +806,7 @@ export const ReviewCommentsInspector = forwardRef<ReviewCommentsInspectorHandle,
                         ) : null
                       ) : (
                         <>
-                          {canComment && thread.state === "open" ? (
+                          {canComment && canDispatch && thread.state === "open" ? (
                             <SendToAgentControl
                               agents={agents}
                               buttonSize="xs"

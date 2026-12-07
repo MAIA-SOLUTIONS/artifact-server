@@ -1736,6 +1736,7 @@ select:focus-visible {
   padding-top: 0.75rem;
 }
 
+.as-share-people > h3,
 .as-share-secondary > h3 {
   color: color-mix(in oklab, var(--as-muted) 82%, var(--as-text));
   font-size: 0.65rem;
@@ -1784,6 +1785,60 @@ select:focus-visible {
   min-height: 1.8rem;
   min-width: 1.8rem;
   width: 1.8rem;
+}
+
+.as-share-people {
+  border-top: 1px solid var(--as-border);
+  margin-top: 0.7rem;
+  padding-top: 0.75rem;
+}
+
+.as-share-people__form,
+.as-share-people__row {
+  align-items: center;
+  display: grid;
+  gap: 0.55rem;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.as-share-people__list {
+  list-style: none;
+  margin: 0.35rem 0 0;
+  padding: 0;
+}
+
+.as-share-people__row {
+  min-height: 2.5rem;
+}
+
+.as-share-people__row > span {
+  display: grid;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.as-share-people__row strong {
+  font-size: 0.72rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.as-share-people__row small,
+.as-share-people__full,
+.as-share-people__empty {
+  color: color-mix(in oklab, var(--as-muted) 82%, var(--as-text));
+  font-size: 0.6rem;
+  line-height: 1.25;
+}
+
+.as-share-people__empty {
+  margin: 0.35rem 0 0;
+}
+
+.as-share-people .as-button {
+  font-size: 0.72rem;
+  min-height: 1.85rem;
 }
 
 .as-share-agent {
@@ -3082,6 +3137,8 @@ select:focus-visible {
 }
 
 .as-compare-form select,
+.as-share-people select,
+.as-share-people input,
 .as-confirm-dialog input {
   appearance: none;
   background: var(--as-canvas);

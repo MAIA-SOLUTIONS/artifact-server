@@ -1446,15 +1446,15 @@ test.describe("Artifact Server frontend MVP", () => {
       await expect(fixture.page.locator(".as-activity-list > li")).toHaveCount(56);
 
       await fixture.page.goto(`${fixture.server.baseUrl}/review/settings/members`);
-      await fixture.page.getByRole("button", {name: "Admit member"}).click();
+      await fixture.page.getByRole("button", {name: "Add person"}).click();
       await fixture.page.getByLabel("Display name").fill("Frontend member");
       await fixture.page.getByLabel("Email").fill("frontend-member@example.test");
-      await fixture.page.getByRole("button", {name: "Admit member", exact: true}).last().click();
+      await fixture.page.getByRole("button", {name: "Add person", exact: true}).last().click();
       await closeTopDialog(fixture.page);
       const memberRow = fixture.page.getByRole("row").filter({hasText: "Frontend member"});
       await expect(memberRow).toBeVisible();
-      await memberRow.getByRole("button", {name: "Deactivate"}).click();
-      await fixture.page.getByRole("button", {name: "Deactivate member"}).click();
+      await memberRow.getByRole("button", {name: "Remove"}).click();
+      await fixture.page.getByRole("button", {name: "Remove person"}).click();
       await closeTopDialog(fixture.page);
       await expect(memberRow.getByText("inactive", {exact: true})).toBeVisible();
 

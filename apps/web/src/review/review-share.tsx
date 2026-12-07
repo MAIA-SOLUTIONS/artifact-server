@@ -11,13 +11,16 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Popover } from "@base-ui/react/popover";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   api,
   type AccessSetting,
   type ArtifactDetails,
+  type ArtifactShare,
   type ArtifactVersion,
+  type InstallationMember,
+  type SharePermission,
 } from "@/api/client";
 import claudeLogoUrl from "./assets/agents/claude.svg";
 import codexDarkLogoUrl from "./assets/agents/codex-dark.svg";
@@ -43,6 +46,8 @@ type CopiedTarget =
 const copiedResetMilliseconds = 1_600;
 
 interface ReviewShareControlProps {
+  /** Owners and keys that may share see access settings and the people list. */
+  readonly canManage: boolean;
   readonly details: ArtifactDetails | null;
   readonly onArtifactChanged: (artifact: ArtifactDetails["artifact"]) => void;
   readonly selectedPath: string | null;
@@ -52,6 +57,7 @@ interface ReviewShareControlProps {
 
 /** Share one artifact from either the standard viewer header or focus controls. */
 export function ReviewShareControl({
+  canManage,
   details,
   onArtifactChanged,
   selectedPath,
@@ -274,15 +280,21 @@ export function ReviewShareControl({
                     People with access to this Artifact Server can review this exact version.
                     {publicArtifact ? " The latest raw artifact is public." : ""}
                   </p>
-                  <button
-                    className="as-button"
-                    disabled={details === null}
-                    onClick={openAccess}
-                    type="button"
-                  >
-                    Manage access
-                  </button>
+                  {canManage ? (
+                    <button
+                      className="as-button"
+                      disabled={details === null}
+                      onClick={openAccess}
+                      type="button"
+                    >
+                      Manage access
+                    </button>
+                  ) : null}
                 </div>
+
+                {canManage && details !== null ? (
+                  <SharePeople details={details} key={details.artifact.id} />
+                ) : null}
 
                 <section aria-labelledby="as-share-secondary-heading" className="as-share-secondary">
                   <h3 id="as-share-secondary-heading">Other links</h3>
@@ -483,6 +495,176 @@ export function ReviewShareControl({
       </Popover.Portal>
     </Popover.Root>
   );
+}
+
+const permissionOptions: readonly {
+  readonly label: string;
+  readonly value: SharePermission;
+}[] = [
+  { label: "Read", value: "read" },
+  { label: "Comment", value: "comment" },
+  { label: "Edit", value: "edit" },
+];
+
+/** People with access to one artifact: owners, then each shared email with its permission. */
+function SharePeople({ details }: { readonly details: ArtifactDetails }) {
+  const { artifact } = details;
+  const [shares, setShares] = useState<readonly ArtifactShare[]>([]);
+  const [owners, setOwners] = useState<readonly InstallationMember[]>([]);
+  const [email, setEmail] = useState("");
+  const [permission, setPermission] = useState<SharePermission>("comment");
+  const [pending, setPending] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  const load = useCallback(async (): Promise<void> => {
+    setFailure(null);
+    try {
+      const [loadedShares, members] = await Promise.all([
+        api.artifactShares(artifact.projectId, artifact.id),
+        api.members(),
+      ]);
+      setShares(loadedShares);
+      setOwners(members.filter((member) =>
+        member.role === "administrator" && member.status === "active"));
+    } catch (caught) {
+      setFailure(caught instanceof Error ? caught.message : "People could not be loaded.");
+    } finally {
+      setLoading(false);
+    }
+  }, [artifact.projectId, artifact.id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const run = async (change: () => Promise<void>, message: string): Promise<boolean> => {
+    setPending(true);
+    setFailure(null);
+    try {
+      await change();
+      setShares(await api.artifactShares(artifact.projectId, artifact.id));
+      return true;
+    } catch (caught) {
+      setFailure(caught instanceof Error ? caught.message : message);
+      return false;
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const add = async (): Promise<void> => {
+    const added = await run(
+      async () => {
+        await api.setArtifactShare(artifact.projectId, artifact.id, email.trim(), permission);
+      },
+      "The person could not be added.",
+    );
+    if (added) setEmail("");
+  };
+
+  return (
+    <section aria-labelledby="as-share-people-heading" className="as-share-people">
+      <h3 id="as-share-people-heading">People with access</h3>
+      <form
+        className="as-share-people__form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void add();
+        }}
+      >
+        <label className="as-visually-hidden" htmlFor="as-share-people-email">Email</label>
+        <input
+          autoComplete="off"
+          disabled={pending}
+          id="as-share-people-email"
+          maxLength={320}
+          name="email"
+          onChange={(event) => setEmail(event.currentTarget.value)}
+          placeholder="name@example.com"
+          required
+          type="email"
+          value={email}
+        />
+        <label className="as-visually-hidden" htmlFor="as-share-people-permission">Permission</label>
+        <select
+          disabled={pending}
+          id="as-share-people-permission"
+          name="permission"
+          onChange={(event) => setPermission(permissionFrom(event.currentTarget.value))}
+          value={permission}
+        >
+          {permissionOptions.map((option) => (
+            <option key={option.value} value={option.value}>{option.label}</option>
+          ))}
+        </select>
+        <button
+          className="as-button as-button--primary"
+          disabled={pending || email.trim() === ""}
+          type="submit"
+        >
+          Add
+        </button>
+      </form>
+      <ul className="as-share-people__list">
+        {owners.map((owner) => (
+          <li className="as-share-people__row" key={owner.id}>
+            <span>
+              <strong>{owner.displayName}</strong>
+              <small>{owner.email} · Owner</small>
+            </span>
+            <span className="as-share-people__full">Full access</span>
+          </li>
+        ))}
+        {shares.map((share) => (
+          <li className="as-share-people__row" key={share.email}>
+            <span>
+              <strong>{share.email}</strong>
+            </span>
+            <select
+              aria-label={`Permission for ${share.email}`}
+              disabled={pending}
+              onChange={(event) => {
+                const next = permissionFrom(event.currentTarget.value);
+                void run(
+                  async () => {
+                    await api.setArtifactShare(artifact.projectId, artifact.id, share.email, next);
+                  },
+                  "The permission could not be changed.",
+                );
+              }}
+              value={share.permission}
+            >
+              {permissionOptions.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+            <button
+              className="as-button"
+              disabled={pending}
+              onClick={() => void run(
+                () => api.removeArtifactShare(artifact.projectId, artifact.id, share.email),
+                "The person could not be removed.",
+              )}
+              type="button"
+            >
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
+      {!loading && failure === null && shares.length === 0 ? (
+        <p className="as-share-people__empty">No one else has access to this page yet.</p>
+      ) : null}
+      {failure === null ? null : (
+        <p className="as-share-message" data-tone="error" role="alert">{failure}</p>
+      )}
+    </section>
+  );
+}
+
+function permissionFrom(value: string): SharePermission {
+  return value === "edit" ? "edit" : value === "comment" ? "comment" : "read";
 }
 
 export function AgentLogos() {

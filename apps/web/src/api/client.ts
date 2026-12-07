@@ -1,7 +1,8 @@
 import { z } from "zod";
 
 const accessSettingSchema = z.enum(["account_required", "public_link"]);
-const membershipRoleSchema = z.enum(["administrator", "member"]);
+const membershipRoleSchema = z.enum(["administrator", "guest", "member"]);
+const sharePermissionSchema = z.enum(["read", "comment", "edit"]);
 const principalKindSchema = z.enum(["human", "service"]);
 const capabilitySchema = z.enum([
   "agent:connect",
@@ -11,6 +12,7 @@ const capabilitySchema = z.enum([
   "artifact:manage:any",
   "artifact:publish:any",
   "artifact:read",
+  "artifact:share",
   "project:manage",
 ]);
 
@@ -18,6 +20,7 @@ const principalSchema = z.object({
   authorizedByPrincipalId: z.string().nullable(),
   capabilities: z.array(capabilitySchema),
   displayName: z.string().optional(),
+  email: z.string().optional(),
   id: z.string(),
   installationId: z.string(),
   kind: principalKindSchema,
@@ -289,6 +292,8 @@ export interface ArtifactDetails {
   };
   /** Present only on a local deployment that linked this artifact to a file. */
   readonly sourceBinding?: SourceBinding | undefined;
+  /** What a guest may do through a share; null for owners and every other principal. */
+  readonly viewerPermission: SharePermission | null;
 }
 
 export interface ArtifactAction {
@@ -373,6 +378,7 @@ const artifactDetailsSchema: z.ZodType<ArtifactDetails> = z.object({
     management: z.url(),
   }),
   sourceBinding: sourceBindingSchema.optional(),
+  viewerPermission: sharePermissionSchema.nullable(),
 });
 
 /** The link and capture answer: a published version plus the binding it read. */
@@ -684,7 +690,17 @@ const memberSchema = z.object({
   id: z.string(),
   installationId: z.string(),
   role: membershipRoleSchema,
+  /** Present on the member list; the pages shared with this person's email. */
+  sharedArtifactCount: z.number().int().nonnegative().optional(),
   status: z.enum(["active", "inactive"]),
+  updatedAt: z.string(),
+});
+
+const artifactShareSchema = z.object({
+  createdAt: z.string(),
+  createdByPrincipalId: z.string(),
+  email: z.string(),
+  permission: sharePermissionSchema,
   updatedAt: z.string(),
 });
 
@@ -704,6 +720,8 @@ const apiKeySchema = z.object({
 });
 
 export type InstallationMember = z.infer<typeof memberSchema>;
+export type SharePermission = z.infer<typeof sharePermissionSchema>;
+export type ArtifactShare = z.infer<typeof artifactShareSchema>;
 export type ManagedApiKey = z.infer<typeof apiKeySchema>;
 
 const issuedKeySchema = z.object({
@@ -1021,6 +1039,29 @@ export const api = {
       method: "POST",
     },
   ),
+  artifactShares: (projectId: string, artifactId: string) => request(
+    z.object({ artifactId: z.string(), shares: z.array(artifactShareSchema) }),
+    `/api/v1/artifacts/${encodeURIComponent(artifactId)}/shares?${projectQuery(projectId)}`,
+  ).then(({ shares }) => shares),
+  setArtifactShare: (
+    projectId: string,
+    artifactId: string,
+    email: string,
+    permission: SharePermission,
+  ) => request(
+    z.object({ share: artifactShareSchema }),
+    `/api/v1/artifacts/${encodeURIComponent(artifactId)}/shares?${projectQuery(projectId)}`,
+    {
+      body: JSON.stringify({ email, permission }),
+      headers: mutationHeaders(),
+      method: "PUT",
+    },
+  ).then(({ share }) => share),
+  removeArtifactShare: (projectId: string, artifactId: string, email: string) =>
+    requestNoContent(
+      `/api/v1/artifacts/${encodeURIComponent(artifactId)}/shares?${new URLSearchParams({ email, projectId })}`,
+      { headers: mutationHeaders(), method: "DELETE" },
+    ),
   changeAccess: (
     projectId: string,
     artifactId: string,
@@ -1312,7 +1353,7 @@ export const api = {
   admitMember: (
     displayName: string,
     email: string,
-    role: "administrator" | "member",
+    role: "administrator" | "guest" | "member",
   ) => request(
     z.object({ member: memberSchema }),
     "/api/v1/members",
@@ -1341,7 +1382,10 @@ export const api = {
       method: "PATCH",
     },
   ).then(({ member }) => member),
-  setMemberRole: (memberId: string, role: "administrator" | "member") => request(
+  setMemberRole: (
+    memberId: string,
+    role: "administrator" | "guest" | "member",
+  ) => request(
     z.object({ member: memberSchema }),
     `/api/v1/members/${encodeURIComponent(memberId)}/role`,
     {

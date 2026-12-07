@@ -33,7 +33,7 @@ export function ReviewSettings({
   const principal = session.principal;
   const directHuman = principal.kind === "human"
     && principal.authorizedByPrincipalId === null;
-  const canManageProjects = directHuman
+  const canManageProjects = (directHuman && principal.membershipRole !== "guest")
     || principal.capabilities.includes("project:manage");
   const administrator = directHuman
     && principal.membershipRole === "administrator";
