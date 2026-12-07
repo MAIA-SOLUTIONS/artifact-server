@@ -18,11 +18,21 @@ export interface BrowserFixture {
 
 export async function startBrowserFixture(
   browser: Browser,
-  options: {readonly timezoneId?: string} = {},
+  options: {readonly annotateByDefault?: boolean; readonly timezoneId?: string} = {},
 ): Promise<BrowserFixture> {
+  const {annotateByDefault = true, ...contextOptions} = options;
   const installation = await createTestInstallation();
   const server = await startTestServer(installation);
-  const context = await browser.newContext(options);
+  const context = await browser.newContext(contextOptions);
+  if (annotateByDefault) {
+    // WHY: la page s'ouvre en Interact par défaut ; la plupart des scénarios commentent tout de suite,
+    // et la clé n'est posée que si elle est absente pour ne pas écraser un choix fait avant un rechargement.
+    await context.addInitScript(() => {
+      if (window.localStorage.getItem("artifact-review-html-mode") === null) {
+        window.localStorage.setItem("artifact-review-html-mode", "annotate");
+      }
+    });
+  }
   const page = await context.newPage();
   return {context, installation, page, server};
 }
@@ -58,7 +68,8 @@ export async function browserStorage(page: Page): Promise<{
     indexedDatabaseNames: (await indexedDB.databases())
       .map((database) => database.name)
       .filter((name): name is string => name !== undefined),
-    localStorageKeys: Object.keys(localStorage),
+    // WHY: le mode Interact/Annotate est une préférence d'affichage sans donnée utilisateur, posée par le fixture.
+    localStorageKeys: Object.keys(localStorage).filter((key) => key !== "artifact-review-html-mode"),
     sessionStorageKeys: Object.keys(sessionStorage),
   }));
 }

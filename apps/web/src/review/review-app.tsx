@@ -610,11 +610,12 @@ function ArtifactReview({
     inspectorWidthApplyRef.current = (width) => inspectorMotion.width.set(width);
   }, [catalogMotion.width, inspectorMotion.width]);
   useEffect(() => {
-    if (htmlAnnotateModeActive) {
-      window.localStorage.removeItem("artifact-review-html-mode");
-    } else {
-      window.localStorage.setItem("artifact-review-html-mode", "interact");
-    }
+    // WHY: tant que personne n'a choisi, la clé reste absente pour que le défaut (Interact) puisse évoluer.
+    if (!htmlAnnotateModeActive && window.localStorage.getItem(HTML_MODE_STORAGE_KEY) === null) return;
+    window.localStorage.setItem(
+      HTML_MODE_STORAGE_KEY,
+      htmlAnnotateModeActive ? "annotate" : "interact",
+    );
   }, [htmlAnnotateModeActive]);
   const followCommentVersion = useCallback((versionId: string): void => {
     setDetailError(null);
@@ -2756,8 +2757,10 @@ function readInitialTheme(): ReviewTheme {
     : "moon";
 }
 
+const HTML_MODE_STORAGE_KEY = "artifact-review-html-mode";
+
 function readInitialHtmlAnnotateMode(): boolean {
-  return window.localStorage.getItem("artifact-review-html-mode") !== "interact";
+  return window.localStorage.getItem(HTML_MODE_STORAGE_KEY) === "annotate";
 }
 
 function readInitialInspectorOpen(): boolean {
