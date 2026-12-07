@@ -27,6 +27,32 @@ Each remote deployment needs these boundaries:
 
 The application origin serves Artifact Server, its API, and its MCP endpoint. The content domain serves untrusted artifact files.
 
+## Servir le contenu depuis le même site (option Maia)
+
+Par défaut, le démarrage refuse un domaine de contenu qui partage son domaine
+enregistrable avec l'origine de l'application (par exemple `artefacts.example.com`
+et `pages.example.com`). Pour un déploiement qui n'a pas d'autre domaine
+enregistrable, `ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT=true` retire cette seule
+comparaison. La valeur accepte exactement `true` ou `false` et vaut `false` par
+défaut ; toute autre valeur fait échouer le démarrage. Ne sont pas touchés : l'origine
+en HTTPS sans chemin ni identifiants, le refus d'un domaine non enregistrable
+(par exemple `com`), les cookies `__Host-` de l'application et le jeton CSRF.
+
+Risque à accepter avant d'activer l'option : une page publiée devient « same-site »
+avec l'application et avec tous les autres sites du même domaine enregistrable.
+
+- Les cookies `SameSite=Lax` et `SameSite=Strict` d'un autre site du domaine sont
+  envoyés aux requêtes que le JavaScript d'une page publiée déclenche vers lui.
+- Une page publiée peut poser un cookie `Domain=<domaine enregistrable>` lu par les
+  autres sites du domaine, et inversement (fixation de session, écrasement de cookie).
+- Une faille de mise en page ou d'authentification d'un autre site du domaine devient
+  exploitable depuis une page publiée, qui est du JavaScript arbitraire.
+
+Atténuations conseillées : ne publier que des pages de personnes de confiance, ne
+jamais poser de cookie `Domain=` sur le domaine partagé, garder les cookies d'authentification
+des autres applications en `__Host-` et `SameSite=Strict`, et exiger `Origin` et un jeton
+CSRF sur leurs mutations. Avec un domaine enregistrable distinct, aucun de ces points ne se pose.
+
 ## Select storage
 
 Compact Compose uses one SQLite database and one file volume. Run only one application process with this data layer.

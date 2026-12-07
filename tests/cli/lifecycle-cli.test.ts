@@ -149,6 +149,55 @@ describe("Artifact Server lifecycle CLI", () => {
         hostname: "127.0.0.1",
         port: "8787",
       }))).rejects.toMatchObject({reason: "invalid_origin"});
+      await Promise.all([undefined, "", "false"].map(async (refused) => {
+        await expect(Effect.runPromise(parseCompactRuntimeConfiguration({
+          dataDirectory,
+          environment: {
+            ...environment,
+            ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT: refused,
+            ARTIFACT_SERVER_CONTENT_DOMAIN: "pages.example.com",
+          },
+          hostname: "127.0.0.1",
+          port: "8787",
+        }))).rejects.toMatchObject({
+          field: "ARTIFACT_SERVER_CONTENT_DOMAIN",
+          reason: "invalid_origin",
+        });
+      }));
+      const sameSiteAllowed = await Effect.runPromise(parseCompactRuntimeConfiguration({
+        dataDirectory,
+        environment: {
+          ...environment,
+          ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT: "true",
+          ARTIFACT_SERVER_CONTENT_DOMAIN: "pages.example.com",
+        },
+        hostname: "127.0.0.1",
+        port: "8787",
+      }));
+      expect(sameSiteAllowed.contentDomain).toBe("pages.example.com");
+      await expect(Effect.runPromise(parseCompactRuntimeConfiguration({
+        dataDirectory,
+        environment: {
+          ...environment,
+          ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT: "true",
+          ARTIFACT_SERVER_CONTENT_DOMAIN: "com",
+        },
+        hostname: "127.0.0.1",
+        port: "8787",
+      }))).rejects.toMatchObject({reason: "invalid_origin"});
+      await expect(Effect.runPromise(parseCompactRuntimeConfiguration({
+        dataDirectory,
+        environment: {
+          ...environment,
+          ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT: "yes",
+          ARTIFACT_SERVER_CONTENT_DOMAIN: "pages.example.com",
+        },
+        hostname: "127.0.0.1",
+        port: "8787",
+      }))).rejects.toMatchObject({
+        field: "ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT",
+        reason: "invalid_value",
+      });
       await expect(Effect.runPromise(parseCompactRuntimeConfiguration({
         dataDirectory,
         environment: {
@@ -604,7 +653,37 @@ describe("Artifact Server lifecycle CLI", () => {
       await rm(parent, {force: true, recursive: true});
     }
   }, 30_000);
+
+  test("external storage: same-site content needs the explicit opt-in", async () => {
+    const sameSite = {
+      ...externalConfigurationEnvironment(),
+      ARTIFACT_SERVER_CONTENT_DOMAIN: "pages.example.com",
+    };
+    await expect(parseExternal(sameSite)).rejects.toMatchObject({
+      field: "ARTIFACT_SERVER_CONTENT_DOMAIN",
+      reason: "invalid_origin",
+    });
+    await expect(parseExternal({...sameSite, ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT: "false"}))
+      .rejects.toMatchObject({reason: "invalid_origin"});
+    expect((await parseExternal({...sameSite, ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT: "true"})).contentDomain)
+      .toBe("pages.example.com");
+    await expect(parseExternal({...sameSite, ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT: "1"}))
+      .rejects.toMatchObject({
+        field: "ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT",
+        reason: "invalid_value",
+      });
+  });
 });
+
+function parseExternal(environment: NodeJS.ProcessEnv) {
+  return Effect.runPromise(
+    parseExternalStorageRuntimeConfiguration({
+      environment,
+      hostname: "127.0.0.1",
+      port: "8787",
+    }),
+  );
+}
 
 function compactEnvironment(
   overrides: NodeJS.ProcessEnv = {},

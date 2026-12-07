@@ -232,7 +232,11 @@ export const parseCompactRuntimeConfiguration = Effect.fn(
     input.environment["ARTIFACT_SERVER_CONTENT_DOMAIN"],
     hostnameSchema,
   );
-  yield* assertBrowserIsolation(applicationOrigin, contentDomain);
+  yield* assertBrowserIsolation(
+    applicationOrigin,
+    contentDomain,
+    yield* parseAllowSameSiteContent(input.environment),
+  );
   yield* ensureWritableDirectory(layout.dataDirectory);
   return {
     apiToken,
@@ -284,7 +288,11 @@ export const parseExternalStorageRuntimeConfiguration = Effect.fn(
     environment["ARTIFACT_SERVER_CONTENT_DOMAIN"],
     hostnameSchema,
   );
-  yield* assertBrowserIsolation(applicationOrigin, contentDomain);
+  yield* assertBrowserIsolation(
+    applicationOrigin,
+    contentDomain,
+    yield* parseAllowSameSiteContent(environment),
+  );
   yield* assertLinkedFilesAreLocalOnly(yield* parseLinkedFilesMode(environment));
   const configuredObjectStorage = yield* parseObjectStorage(environment);
   const apiToken = yield* readSecret(
@@ -832,9 +840,23 @@ function assertHttpsServiceUrl(
   return Effect.void;
 }
 
+/** Opt-in switch: exactly `true` or `false`, absent or empty means `false`. */
+function parseAllowSameSiteContent(
+  environment: NodeJS.ProcessEnv,
+): Effect.Effect<boolean, RuntimeConfigurationError> {
+  const value = environment["ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT"];
+  if (value === undefined || value === "" || value === "false") return Effect.succeed(false);
+  if (value === "true") return Effect.succeed(true);
+  return invalidValue(
+    "ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT",
+    "ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT must be exactly true or false.",
+  );
+}
+
 function assertBrowserIsolation(
   applicationOrigin: string,
   contentDomain: string,
+  allowSameSiteContent: boolean,
 ): Effect.Effect<void, RuntimeConfigurationError> {
   let origin: URL;
   try {
@@ -865,9 +887,10 @@ function assertBrowserIsolation(
   }
   const applicationDomain = getDomain(origin.hostname, {allowPrivateDomains: true});
   const publishedDomain = getDomain(contentDomain, {allowPrivateDomains: true});
+  // WHY: l'option ne retire que l'égalité des domaines enregistrables ; un domaine non enregistrable (par exemple `com`) reste refusé.
   if (
     applicationDomain === null || publishedDomain === null ||
-    applicationDomain === publishedDomain
+    (!allowSameSiteContent && applicationDomain === publishedDomain)
   ) {
     return invalidValue(
       "ARTIFACT_SERVER_CONTENT_DOMAIN",
