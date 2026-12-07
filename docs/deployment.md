@@ -91,6 +91,22 @@ Both policy variables require a complete OIDC configuration, even when automatic
 admission is disabled. Invalid switch values or malformed domain lists fail startup.
 For Helm, use `identity.oidcAutoAdmit` and `identity.oidcAllowedEmailDomains`.
 
+### Choose the role of people admitted by OIDC login
+
+`ARTIFACT_SERVER_OIDC_AUTO_ADMIT_ROLE` sets the role given to a person admitted
+by their first browser login when automatic admission is on. It accepts exactly
+`guest` or `member` and defaults to `member`, so existing installations behave as
+before. A guest sees only the artifacts shared with their email, with the
+permission given, and sees an empty list until a page is shared. `administrator`
+is refused: the first administrator is still the configured bootstrap address.
+
+With Cloudflare Access in front of the application (Google or one-time email
+code, any address), set `ARTIFACT_SERVER_OIDC_AUTO_ADMIT=true`,
+leave `ARTIFACT_SERVER_OIDC_ALLOWED_EMAIL_DOMAINS` empty, and set
+`ARTIFACT_SERVER_OIDC_AUTO_ADMIT_ROLE=guest`. Sharing a page with an address
+also admits it as an active guest. Sharing is built for the SQLite and
+PostgreSQL stores; the Cloudflare Worker (D1) deployment refuses it.
+
 ### Use a generic OIDC issuer for MCP
 
 The issuer configured for browser login also protects `/mcp`. Agents present an

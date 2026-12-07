@@ -42,4 +42,29 @@ artifactserver publish ./dist \
 
 The expected version prevents an old client from replacing a newer current pointer.
 
+## Share an artifact with people
+
+`--share email:permission` gives a person access to a new artifact as it is
+published. Repeat the option for more people:
+
+```sh
+artifactserver publish ./dist \
+  --name "Blog articles for December" \
+  --share greg@example.com:comment \
+  --share anna@example.com:read
+```
+
+| Permission | The person can |
+| --- | --- |
+| `read` | See the artifact and its versions. |
+| `comment` | Also read and write comments. |
+| `edit` | Also publish a new version of this artifact. |
+
+The email is lowercased and need not belong to someone who has signed in yet.
+The publishing credential must be an owner or carry `artifact:manage:any` or
+`artifact:share`; otherwise the publication is refused before anything is stored.
+`--share` applies only to a new artifact; it is refused together with
+`--artifact`. Shares of an existing artifact change in Share, in Settings, or
+through `/api/v1/artifacts/:id/shares`.
+
 Run `artifactserver --help` or `artifactserver <command> --help` for the complete command reference.

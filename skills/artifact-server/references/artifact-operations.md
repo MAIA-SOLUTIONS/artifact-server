@@ -53,6 +53,10 @@ Call `artifact_get` immediately before a write to obtain the current version ID.
 - `artifact_restore_version`: make an existing saved version current. This restores an artifact version; it does not restore a server backup. When the user identifies the target relatively, such as "the older of the latest two," run `artifact_version_list` again immediately before the restore and confirm that the chosen version still has that relationship to the current version. An optimistic current-version guard alone does not preserve a relative description.
 - `artifact_delete`: use only for an explicit request to delete one artifact. Repeat the artifact name, server, and project before the destructive call. This does not delete the installation.
 
+## Share with specific people
+
+Share only when the user names the people and the permission. A permission is `read` (see the artifact), `comment` (also comment), or `edit` (also publish a new version of that artifact). At publication, add `--share "<email>:<permission>"` to the CLI command (repeatable) or `share: [{email, permission}]` to the `new_artifact` target of `artifact_commit_upload`. On an existing artifact use `artifact_share_list`, `artifact_share_set` (creates a share or changes its permission in place), and `artifact_share_remove`. The credential needs the right to share; if the server refuses, report that instead of retrying with another credential.
+
 Project creation, rename, archive, or unarchive are ordinary product actions but must be explicit. Use `project_create`, `project_rename`, `project_archive`, or `project_unarchive`. Archiving a project preserves readable history and stops new publication until it is unarchived.
 
 ## MCP file upload

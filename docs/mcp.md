@@ -89,10 +89,30 @@ opens its raw immutable content. Agents should hand people the Review URL.
 | Artifacts | `artifact_list`, `artifact_get`, `artifact_open`, `artifact_version_list`, `artifact_diff` |
 | Publication | `artifact_create_upload`, `artifact_commit_upload` |
 | Management | `artifact_set_visibility`, `artifact_set_tags`, `artifact_restore_version`, `artifact_delete` |
+| Sharing | `artifact_share_list`, `artifact_share_set`, `artifact_share_remove` |
 | Comments | `comment_list`, `comment_get`, `comment_create`, `comment_reply`, `comment_update`, `comment_resolve`, `comment_delete` |
 | Git history planning | `project_git_history_status`, `project_git_history_estimate` |
 
 Linked-artifact tools appear only when the deployment enables linked artifacts.
+
+## Share with specific people
+
+An owner (or a key carrying `artifact:manage:any` or `artifact:share`) can share
+one artifact with people by email. A share has one permission: `read` (see the
+artifact and its versions), `comment` (also read and write comments), or `edit`
+(also publish a new version of that artifact). The person need not have signed in
+yet; the share follows their lowercase email.
+
+- At publication, pass `share: [{email, permission}]` in the `new_artifact` target of
+  `artifact_commit_upload`. It sits on the commit because the commit creates the
+  artifact. Without the right to share, the commit fails before anything is stored.
+- On an existing artifact, `artifact_share_list` lists the shares,
+  `artifact_share_set` creates a share or changes its permission in place, and
+  `artifact_share_remove` removes it. Removing a share also ends the pages the
+  person already has open.
+
+The HTTP equivalents are `GET`, `PUT` (`{email, permission}`), and `DELETE`
+(`?email=`) on `/api/v1/artifacts/:artifactId/shares`.
 
 `project_set_git_history` enables one project only after an authorized caller confirms a fresh estimate. Provider configuration alone copies nothing. Agents should report the returned project state and must not describe `waiting`, `degraded`, or `budget-limited` history as ready.
 
