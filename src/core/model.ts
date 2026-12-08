@@ -20,6 +20,8 @@ export const artifactActionKinds = {
   commentReply: "comment_reply",
   commentResolve: "comment_resolve",
   commentUpdate: "comment_update",
+  dataDelete: "data_delete",
+  dataSet: "data_set",
   delete: "delete",
   link: "link",
   move: "move",
@@ -97,6 +99,31 @@ export interface ArtifactShare {
   readonly permission: SharePermission;
   readonly projectId: string;
   readonly updatedAt: string;
+}
+
+/** Any value JSON can carry. */
+export type JsonValue =
+  | boolean
+  | number
+  | string
+  | null
+  | readonly JsonValue[]
+  | {readonly [key: string]: JsonValue};
+
+/**
+ * One JSON value a page keeps on the server, tied to the artifact and not to
+ * a version so that it survives every new version.
+ */
+export interface ArtifactDataRecord {
+  readonly artifactId: string;
+  readonly key: string;
+  /** Counts the writes of this key, so a reader can tell that it changed. */
+  readonly revision: number;
+  readonly updatedAt: string;
+  /** Name captured at write time; never re-read from the member later. */
+  readonly updatedByName: string;
+  readonly updatedByPrincipalId: string;
+  readonly value: JsonValue;
 }
 
 export interface ArtifactRecord {

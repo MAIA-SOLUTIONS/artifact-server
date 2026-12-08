@@ -168,9 +168,67 @@ sélection (Cmd+C et menu du clic droit marchent). Commenter exige un clic sur �
 (qui garde l'ouverture immédiate). Taper une lettre après une sélection n'ouvre plus de commentaire hors mode Annotate
 (`isTypeToCommentOutsideAnnotate`, `apps/web/src/review-frame/selection-policy.ts`, `tests/client/review-selection-policy.test.ts`).
 
+## Données de page
+
+Les pages interactives publiées par les bots (validation de réponses, formulaires, « consigne pour le bot ») enregistrent
+leurs choix sur le serveur, rattachés à la **page** et non à une version : ils survivent aux nouvelles versions, le bot les lit
+avec un outil au lieu que HP copie et colle un message. Avant, la page utilisait `localStorage`, perdu à chaque version
+(chaque version est servie sur sa propre origine `<jeton>.pages.maia-ia.com`) et illisible par le bot.
+
+### Côté page (hôte de contenu)
+
+| Route (même origine que la page) | Rôle |
+|---|---|
+| `GET /__artifact-data` | Toutes les entrées : `{artifactId, entries: [{key, value, revision, updatedAt, updatedBy: {name, principalId}}]}`. |
+| `GET /__artifact-data/<clé>` | Une entrée `{artifactId, entry}`, ou 404 `ARTIFACT_DATA_NOT_FOUND`. |
+| `PUT /__artifact-data/<clé>` | Corps `{"value": <JSON>}` (`Content-Type: application/json`) ; répond `{artifactId, entry}`. |
+| `DELETE /__artifact-data/<clé>` | 204, même si la clé n'existait pas. |
+| `GET /__artifact-data.js` | Petit script facultatif : `window.artifactData.get/set/list/remove` (promesses, erreurs `ArtifactDataError` avec `status` et `code`). |
+
+Usage en trois lignes :
+
+```html
+<script src="/__artifact-data.js"></script>
+<script>await artifactData.set("reponse-12", {choix: "valider"});</script>
+<script>const saved = await artifactData.get("reponse-12"); /* valeur ou undefined */</script>
+```
+
+| Sujet | Règle |
+|---|---|
+| Authentification | La session de contenu du navigateur (cookie `__Host-artifact_content`, `SameSite=Strict`), ou, dans Review (page dans une iframe sandbox sans origine), le bail `review-…` du nom d'hôte avec CORS ouvert sans cookie. Les droits sont relus en base à chaque requête : propriétaire et administrateur lisent et écrivent ; un invité lit avec `read`, écrit avec `comment` ou `edit` ; sans session (page publique comprise) : 401. Une session qui n'est pas celle d'une personne active (clé de service) : 403. |
+| Origine | Requête avec cookie : `Sec-Fetch-Site` doit valoir `same-origin`, `Origin` (obligatoire en écriture) doit avoir le même hôte que la page, `Content-Type: application/json` en écriture. WHY : `SameSite=Strict` laisse passer les autres pages du même domaine enregistrable, et chaque version a son hôte. |
+| Limites | Clé de 1 à 128 caractères (`A-Za-z0-9_.:@~-`, qui commence par une lettre, un chiffre ou `_`), valeur de 262144 octets de JSON au plus, 500 clés par page, sinon 413 `ARTIFACT_DATA_LIMIT_EXCEEDED` ; clé ou JSON invalide : 422. |
+| Dernier qui écrit gagne | `revision` compte les écritures de la clé ; pas de fusion ni d'écriture conditionnelle. |
+| Durée | La session de contenu dure 15 minutes ; ensuite 401 jusqu'à ce que la personne rouvre la page depuis Artifact Server. La page enregistre à chaque changement. |
+| Chemin réservé | `/__artifact-data*` n'est jamais servi depuis les fichiers publiés. |
+| Journal | Une ligne `data_set` ou `data_delete` par écriture (supprimer une clé absente n'écrit rien). |
+
+### Côté agents
+
+| Surface | Forme |
+|---|---|
+| HTTP | `GET /api/v1/artifacts/:id/data`, `GET`, `PUT` (`{"value": …}`), `DELETE` sur `/api/v1/artifacts/:id/data/:clé`. L'identifiant de page suffit (`projectId` facultatif). |
+| MCP | `artifact_data_list`, `artifact_data_get`, `artifact_data_set`, `artifact_data_delete` ; `artifact_capabilities.pageData` donne les limites. Les consignes MCP et le skill disent aux agents d'enregistrer les choix avec les données de page, jamais avec `localStorage`. |
+| CLI | `artifactserver data list|get|set|delete <page> [clé] [--json <valeur> | --file <chemin>]`. |
+| Droits | Lecture : `artifact:read` (ou propriétaire, ou invité avec partage). Écriture : propriétaire, clé `comment:write` ou `artifact:manage:any`, invité avec `comment` ou `edit`. Page de projet archivé : lecture seulement. |
+
+Stockage : table `artifact_data (artifact_id, key, value_json, revision, updated_at, updated_by_principal_id, updated_by_name)`,
+**sans colonne de projet**, donc le déplacement d'une page ne touche à rien ; la suppression d'une page efface ses valeurs dans la
+même transaction. SQLite (schéma 16) et PostgreSQL (migration 15 `artifact_data`, qui autorise aussi `data_set` et `data_delete`
+dans `actions`). D1 (Cloudflare) refuse explicitement, comme pour le partage.
+
+CSP : l'hôte de contenu n'envoie aucune politique de sécurité de contenu sur les fichiers des pages (inchangé) ; les réponses de
+l'API de page portent `Content-Security-Policy: default-src 'none'`. Dans Review, la page tourne sous la politique de
+`/review-frame` (inchangée), dont `connect-src` autorise déjà les hôtes de contenu et leurs baux.
+
 ## Vérifications
 
 Faites sur le Mac : `pnpm typecheck`, `pnpm lint`, `pnpm build`, `pnpm test` (voir `project/evidence/local-foundation.json`),
-`conformance:validate`, `conformance:tests`.
-Non faites : `pnpm verify:iteration` et tout ce qui exige Docker (compose, image OCI, Helm, Postgres),
-et les scénarios Playwright (`pnpm test:web`).
+`conformance:validate`, `conformance:tests`. Pour les données de page : `tests/conformance/artifact-page-data.test.ts` (API de page,
+droits, origine, limites, déplacement, suppression, bail Review, script), les outils MCP dans `tests/conformance/mcp-modern-http.test.ts`
+et `tests/cli/data-cli.test.ts`. La migration PostgreSQL 15 et les écritures PostgreSQL ont été rejouées sur PGlite (moteur Postgres réel
+embarqué, hors dépôt) ; `moveArtifact` lui-même ne passe pas sur PGlite dans ce montage (« prepared statement already exists », avec ou
+sans ce changement), le maintien des données au déplacement a donc été vérifié en SQL équivalent.
+Non faites : `pnpm verify:iteration` et tout ce qui exige Docker (compose, image OCI, Helm, Postgres réel),
+et les scénarios Playwright (`pnpm test:web`). Le script de page n'a pas été exécuté dans un vrai navigateur (un contexte `vm` avec un
+`fetch` simulé le couvre), ni l'affichage dans Review.

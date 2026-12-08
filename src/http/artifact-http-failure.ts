@@ -16,6 +16,10 @@ export function artifactServerFailureResponse(failure: ArtifactServerFailure) {
       return {code: errorCodes.dispatchStateConflict, message: failure.message, status: 409};
     case "ArtifactNotFound":
       return {code: errorCodes.artifactNotFound, message: failure.message, status: 404};
+    case "ArtifactDataNotFound":
+      return {code: errorCodes.artifactDataNotFound, message: failure.message, status: 404};
+    case "ArtifactDataLimitExceeded":
+      return {code: errorCodes.artifactDataLimitExceeded, message: failure.message, status: 413};
     case "ArtifactMutationConflict":
       return {code: errorCodes.artifactMutationConflict, message: failure.message, status: 409};
     case "AuthenticationRequired":
@@ -48,6 +52,7 @@ export function artifactServerFailureResponse(failure: ArtifactServerFailure) {
     case "InvalidArtifactName":
     case "InvalidProjectName":
     case "InvalidArtifactTags":
+    case "InvalidArtifactData":
     case "InvalidArtifactShare":
     case "InvalidIdempotencyKey":
     case "InvalidPagination":

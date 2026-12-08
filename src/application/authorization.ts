@@ -52,6 +52,10 @@ export interface AuthorizationOperations {
   readonly requireArtifactRead: (
     principal: Principal,
   ) => Effect.Effect<void, AuthorizationDenied>;
+  /** Saving or removing page data: people, and keys that comment or manage every artifact. */
+  readonly requireArtifactDataWrite: (
+    principal: Principal,
+  ) => Effect.Effect<void, AuthorizationDenied>;
   readonly requireCommentRead: (
     principal: Principal,
   ) => Effect.Effect<void, AuthorizationDenied>;
@@ -233,6 +237,20 @@ function makeAuthorizationService(
     yield* denied();
   });
 
+  const requireArtifactDataWrite = Effect.fn(
+    "AuthorizationService.requireArtifactDataWrite",
+  )(function*(principal: Principal) {
+    yield* requireInstallation(principal);
+    if (
+      isDirectHumanPrincipal(principal) ||
+      hasCapability(principal, principalCapabilities.writeComments) ||
+      hasCapability(principal, principalCapabilities.manageAnyArtifact)
+    ) {
+      return;
+    }
+    yield* denied();
+  });
+
   const requireCommentRead = Effect.fn(
     "AuthorizationService.requireCommentRead",
   )(function*(principal: Principal) {
@@ -344,6 +362,7 @@ function makeAuthorizationService(
     requireArtifactCreation,
     requireArtifactManagement,
     requireArtifactRead,
+    requireArtifactDataWrite,
     requireCommentRead,
     requireCommentWrite,
     requireContentSession,

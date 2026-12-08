@@ -81,4 +81,24 @@ its project changes. Give `--expected-version` (the current version ID), or
 carry `artifact:manage:any`. The same action is `POST
 /api/v1/artifacts/:id/move` with `{projectId, expectedCurrentVersionId}`.
 
+## Page data
+
+```sh
+artifactserver data list art_example
+artifactserver data get art_example reponse-12
+artifactserver data set art_example reponse-12 --json '{"choix":"valider"}'
+artifactserver data set art_example consigne --file consigne.json
+artifactserver data delete art_example reponse-12
+```
+
+Reads and writes the values an interactive page saved on the server with
+`window.artifactData` (never `localStorage`), so a script can read the choices of a
+page or prepare and reset them. Every command prints the JSON answer
+(`entries`, or one `entry` with `value`, `revision`, `updatedAt` and `updatedBy`).
+`set` takes the value from exactly one of `--json` or `--file`, and checks that it
+is valid JSON before any request. The artifact identifier is enough; `--project`
+only checks the project. Reading needs `artifact:read`; writing needs an owner, a
+key with `comment:write`, or `artifact:manage:any`. The same data is
+`/api/v1/artifacts/:id/data[/:key]` (`PUT` takes `{"value": ...}`).
+
 Run `artifactserver --help` or `artifactserver <command> --help` for the complete command reference.

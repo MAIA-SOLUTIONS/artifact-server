@@ -26,6 +26,8 @@ import {
   type UpdateCommentThreadCommand,
 } from "../application/artifact-comments.js";
 import {ArtifactManagementService} from "../application/artifact-management.js";
+import {ArtifactDataService} from "../application/artifact-data.js";
+import {artifactDataEntryResponse} from "../http/page-data.js";
 import {
   ArtifactSharingService,
   normalizeShareEmail,
@@ -73,6 +75,9 @@ import {
   type GitHistoryCapability,
 } from "../git-history/git-history-capability.js";
 import {
+  maximumArtifactDataKeyCharacters,
+  maximumArtifactDataKeys,
+  maximumArtifactDataValueBytes,
   maximumCommentAnchorBytes,
   maximumCommentBodyCharacters,
   maximumCommentPageSize,
@@ -140,6 +145,14 @@ const artifactShareSchema = z.object({
   email: z.string(),
   permission: sharePermissionSchema,
   updatedAt: z.string(),
+}).strict();
+const artifactDataKeySchema = z.string().min(1).max(128);
+const artifactDataEntrySchema = z.object({
+  key: z.string(),
+  revision: z.number().int().positive(),
+  updatedAt: z.string(),
+  updatedBy: z.object({name: z.string(), principalId: z.string()}).strict(),
+  value: z.json(),
 }).strict();
 const declaredFileSchema = z.object({
   mediaType: z.string().trim().min(1).max(200),
@@ -632,6 +645,12 @@ export function createArtifactMcpServer(
           workflow: z.array(z.string()),
         }),
         linkedArtifacts: z.object({available: z.boolean()}),
+        pageData: z.object({
+          maximumKeyCharacters: z.number(),
+          maximumKeys: z.number(),
+          maximumValueBytes: z.number(),
+          script: z.string(),
+        }),
         projects: z.object({
           omittedProjectRule: z.string(),
           scope: z.literal("project"),
@@ -1526,6 +1545,119 @@ export function createArtifactMcpServer(
         ),
       );
       return {artifactId, email: email.trim().toLowerCase(), removed: true as const};
+    }),
+  );
+
+  registerNudgedTool(
+    "artifact_data_list",
+    {
+      title: "Read what people saved in a page",
+      description:
+        "List every value a page keeps on the server (its page data): what people chose, validated, or wrote in an interactive page, each with the key, the JSON value, the date it was saved, and who saved it. Data belongs to the artifact, so it is still there after you publish a new version. This is how you read the choices of a page that asks for them; do not ask the person to copy and paste them. Page comments stay in the comment tools.",
+      inputSchema: z.object({
+        artifactId: artifactIdSchema,
+        projectId: optionalProjectIdSchema,
+      }).strict(),
+      outputSchema: z.object({
+        artifactId: z.string(),
+        entries: z.array(artifactDataEntrySchema),
+      }).strict(),
+      annotations: readOnlyAnnotations,
+    },
+    async ({artifactId, projectId}) => toolResult(async () => {
+      const entries = await runMcpApplicationEffect(
+        dependencies,
+        ArtifactDataService.use((data) =>
+          data.list({artifactId, principal: identity.principal, projectId})
+        ),
+      );
+      return {artifactId, entries: entries.map(artifactDataEntryResponse)};
+    }),
+  );
+
+  registerNudgedTool(
+    "artifact_data_get",
+    {
+      title: "Read one value saved in a page",
+      description:
+        "Read the value a page keeps under one key (see artifact_data_list for all of them). Fails with ARTIFACT_DATA_NOT_FOUND when nothing is saved under that key.",
+      inputSchema: z.object({
+        artifactId: artifactIdSchema,
+        key: artifactDataKeySchema,
+        projectId: optionalProjectIdSchema,
+      }).strict(),
+      outputSchema: z.object({
+        artifactId: z.string(),
+        entry: artifactDataEntrySchema,
+      }).strict(),
+      annotations: readOnlyAnnotations,
+    },
+    async ({artifactId, key, projectId}) => toolResult(async () => {
+      const entry = await runMcpApplicationEffect(
+        dependencies,
+        ArtifactDataService.use((data) =>
+          data.get({artifactId, key, principal: identity.principal, projectId})
+        ),
+      );
+      return {artifactId, entry: artifactDataEntryResponse(entry)};
+    }),
+  );
+
+  registerNudgedTool(
+    "artifact_data_set",
+    {
+      title: "Save a value for a page",
+      description:
+        "Save any JSON value under a key of a page's data, replacing what was there. Use it to prepare the state a page opens with (for example the answers to validate) or to reset one choice. The page and the person see the new value at once. A key has 1 to 128 characters (letters, digits, and _ . : @ ~ -), a value is at most 262144 bytes of JSON, and a page holds at most 500 keys. Needs the right to comment.",
+      inputSchema: z.object({
+        artifactId: artifactIdSchema,
+        key: artifactDataKeySchema,
+        projectId: optionalProjectIdSchema,
+        value: z.json(),
+      }).strict(),
+      outputSchema: z.object({
+        artifactId: z.string(),
+        entry: artifactDataEntrySchema,
+      }).strict(),
+      annotations: idempotentWriteAnnotations,
+    },
+    async ({artifactId, key, projectId, value}) => toolResult(async () => {
+      const entry = await runMcpApplicationEffect(
+        dependencies,
+        ArtifactDataService.use((data) =>
+          data.set({artifactId, key, principal: identity.principal, projectId, value})
+        ),
+      );
+      return {artifactId, entry: artifactDataEntryResponse(entry)};
+    }),
+  );
+
+  registerNudgedTool(
+    "artifact_data_delete",
+    {
+      title: "Remove a value saved in a page",
+      description:
+        "Remove one key from a page's data, so the page opens without it. Removing a key that is not there is not an error (removed is false). Needs the right to comment.",
+      inputSchema: z.object({
+        artifactId: artifactIdSchema,
+        key: artifactDataKeySchema,
+        projectId: optionalProjectIdSchema,
+      }).strict(),
+      outputSchema: z.object({
+        artifactId: z.string(),
+        key: z.string(),
+        removed: z.boolean(),
+      }).strict(),
+      annotations: destructiveWriteAnnotations,
+    },
+    async ({artifactId, key, projectId}) => toolResult(async () => {
+      const removed = await runMcpApplicationEffect(
+        dependencies,
+        ArtifactDataService.use((data) =>
+          data.remove({artifactId, key, principal: identity.principal, projectId})
+        ),
+      );
+      return {artifactId, key, removed};
     }),
   );
 
@@ -2549,6 +2681,7 @@ function agentInstructions(mode: "local" | "remote"): string {
     "Artifacts belong to projects. A tool that takes an artifactId needs no projectId: the artifact names its own project, and a projectId that is not that project is refused. Tools that list artifacts or create one (artifact_list, artifact_create_upload, artifact_commit_upload for a new artifact) need projectId as soon as the installation has more than one active project; call project_list and choose explicitly.",
     "For publishing, inspect the selected file or finished directory on the client, compute each relative path, byte length, media type, and SHA-256 fingerprint, call artifact_create_upload, PUT the exact bytes to every returned uploadUrl with Authorization: Bearer <uploadGrant.token>, then call artifact_commit_upload. The upload grant works only for that upload; never print it or repeat it in chat.",
     "To give specific people access, pass share: [{email, permission}] in artifact_commit_upload's new_artifact target, or use artifact_share_list, artifact_share_set, and artifact_share_remove on an existing artifact. Permissions are read (see the page), comment (also comment), and edit (also publish a new version of that page). Sharing needs the right to share; a person need not have signed in yet.",
+    "A page where a person makes choices or writes text (validating answers, filling a form, leaving instructions) must save them on the server with page data, never with localStorage or sessionStorage: those stay in one browser and are lost when a new version is published. The page loads <script src=\"/__artifact-data.js\"></script> and calls window.artifactData.set(key, value) at each change, and window.artifactData.get(key) or list() when it opens; the data belongs to the artifact, so it survives new versions. You read it with artifact_data_list or artifact_data_get, and prepare or reset it with artifact_data_set and artifact_data_delete: never ask the person to copy and paste their choices. Artifact comments remain the way to comment on a page.",
     "After publishing, always give the user links.latestReview first: it opens the artifact full screen, can be commented on, and always shows the newest version, so a tab or bookmark the user keeps stays current when you publish again. links.review is the same page pinned to this exact version; give it only when the user asks for that exact version. Mention links.version second when the raw artifact is useful. Never give the user links.artifact (/artifacts/<id>): it only works for public artifacts and answers CONTENT_NOT_PUBLIC for private ones. Do not put content bootstrap URLs or credentials in chat.",
     "When publishing a new version, first call artifact_get and pass its current version ID as expectedCurrentVersionId. On conflict, inspect the new current version before retrying.",
     "Use a stable application idempotency key when retrying the same mutation. Use a new key only for an intentional new operation.",
@@ -2584,6 +2717,12 @@ function capabilities(
     },
     comparison: {maximumTextFileBytes: maximumTextDiffBytes},
     deployment: {mode},
+    pageData: {
+      maximumKeyCharacters: maximumArtifactDataKeyCharacters,
+      maximumKeys: maximumArtifactDataKeys,
+      maximumValueBytes: maximumArtifactDataValueBytes,
+      script: "/__artifact-data.js",
+    },
     publishing: {
       acceptsInlineContent: false as const,
       localPathTool: false as const,

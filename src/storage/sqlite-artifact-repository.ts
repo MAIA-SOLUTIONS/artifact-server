@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import {
   AgentDispatchNotFound,
+  ArtifactDataLimitExceeded,
   ArtifactMutationConflict,
   ArtifactNotFound,
   CommentNotFound,
@@ -30,6 +31,7 @@ import type {
 } from "../application/project-git-history.js";
 import {normalizeArtifactSearchText} from "../application/artifact-tags.js";
 import {
+  type ArtifactDataRecord,
   accessSettings,
   sharePermissions,
   agentBeaconStates,
@@ -99,6 +101,7 @@ import type {
   CreatePreviewLease,
   CreateStagedUpload,
   DeleteArtifact,
+  DeleteArtifactData,
   DeleteArtifactShare,
   DeleteCommentReply,
   DeleteCommentThread,
@@ -128,6 +131,7 @@ import type {
   SourceBindingWrite,
   StagedUploadGrantRecord,
   StagedUploadRepository,
+  UpsertArtifactData,
   UpsertArtifactShare,
 } from "../core/ports.js";
 import {
@@ -184,6 +188,8 @@ const artifactActionKindSchema = z.enum([
   artifactActionKinds.commentReply,
   artifactActionKinds.commentResolve,
   artifactActionKinds.commentUpdate,
+  artifactActionKinds.dataDelete,
+  artifactActionKinds.dataSet,
   artifactActionKinds.delete,
   artifactActionKinds.link,
   artifactActionKinds.move,
@@ -272,6 +278,18 @@ const artifactShareRowSchema = z.object({
   projectId: z.string(),
   updatedAt: z.string(),
 });
+const artifactDataRowSchema = z.object({
+  artifactId: z.string(),
+  key: z.string(),
+  revision: z.number().int().positive(),
+  updatedAt: z.string(),
+  updatedByName: z.string(),
+  updatedByPrincipalId: z.string(),
+  valueJson: z.string(),
+}).transform(({valueJson, ...row}): ArtifactDataRecord => ({
+  ...row,
+  value: z.json().parse(JSON.parse(valueJson)),
+}));
 const shareCountRowSchema = z.object({
   count: z.number().int().nonnegative(),
   email: z.string(),
@@ -1756,6 +1774,10 @@ export class SqliteArtifactRepository implements
         if (update.changes !== 1) {
           throw changedDuringManagement();
         }
+        // WHY: a deleted page keeps no way to be read again, so the values saved for it go with it.
+        this.#database
+          .prepare("DELETE FROM artifact_data WHERE artifact_id = ?")
+          .run(command.artifactId);
         this.#insertAction(
           command.projectId,
           command.artifactId,
@@ -2012,6 +2034,117 @@ export class SqliteArtifactRepository implements
        WHERE share.email = ? AND share.permission = ? AND artifact.deleted_at IS NULL
        LIMIT 1`,
     ).get(email, sharePermissions.edit) !== undefined);
+  }
+
+  /** List every value a page saved, by key. */
+  listArtifactData(artifactId: string): Promise<readonly ArtifactDataRecord[]> {
+    return Promise.resolve().then(() => z.array(artifactDataRowSchema).parse(
+      this.#database.prepare(
+        `SELECT
+          artifact_id AS artifactId, key, revision, updated_at AS updatedAt,
+          updated_by_name AS updatedByName,
+          updated_by_principal_id AS updatedByPrincipalId,
+          value_json AS valueJson
+         FROM artifact_data
+         WHERE artifact_id = ?
+         ORDER BY key ASC`,
+      ).all(artifactId),
+    ));
+  }
+
+  findArtifactData(
+    artifactId: string,
+    key: string,
+  ): Promise<ArtifactDataRecord | null> {
+    return Promise.resolve().then(() => this.#readArtifactData(artifactId, key));
+  }
+
+  /** Create or replace one value; a new key past the limit is refused. */
+  upsertArtifactData(command: UpsertArtifactData): Promise<ArtifactDataRecord> {
+    return Promise.resolve().then(() => this.#transaction(() => {
+      const existing = this.#database.prepare(
+        "SELECT 1 AS found FROM artifact_data WHERE artifact_id = ? AND key = ?",
+      ).get(command.artifactId, command.key);
+      if (existing === undefined) {
+        const held = z.object({total: z.number()}).parse(
+          this.#database.prepare(
+            "SELECT COUNT(*) AS total FROM artifact_data WHERE artifact_id = ?",
+          ).get(command.artifactId),
+        ).total;
+        if (held >= command.maximumKeys) {
+          throw new ArtifactDataLimitExceeded({
+            message: `A page holds at most ${command.maximumKeys} data keys.`,
+          });
+        }
+      }
+      this.#database.prepare(
+        `INSERT INTO artifact_data (
+          artifact_id, key, value_json, revision, updated_at,
+          updated_by_principal_id, updated_by_name
+        ) VALUES (?, ?, ?, 1, ?, ?, ?)
+        ON CONFLICT (artifact_id, key) DO UPDATE SET
+          value_json = excluded.value_json,
+          revision = artifact_data.revision + 1,
+          updated_at = excluded.updated_at,
+          updated_by_principal_id = excluded.updated_by_principal_id,
+          updated_by_name = excluded.updated_by_name`,
+      ).run(
+        command.artifactId,
+        command.key,
+        command.valueJson,
+        command.updatedAt,
+        command.principalId,
+        command.principalName,
+      );
+      this.#insertAction(
+        command.projectId,
+        command.artifactId,
+        this.#readArtifact(command.projectId, command.artifactId).currentVersionId,
+        command.idempotencyKey,
+        command.updatedAt,
+        artifactActionKinds.dataSet,
+        command.principalId,
+        command.authorizedByPrincipalId,
+      );
+      const saved = this.#readArtifactData(command.artifactId, command.key);
+      if (saved === null) throw new Error("The saved page data cannot be read back.");
+      return saved;
+    }));
+  }
+
+  /** Remove one value; report whether it existed. */
+  deleteArtifactData(command: DeleteArtifactData): Promise<boolean> {
+    return Promise.resolve().then(() => this.#transaction(() => {
+      const removed = this.#database.prepare(
+        "DELETE FROM artifact_data WHERE artifact_id = ? AND key = ?",
+      ).run(command.artifactId, command.key).changes > 0;
+      if (removed) {
+        this.#insertAction(
+          command.projectId,
+          command.artifactId,
+          this.#readArtifact(command.projectId, command.artifactId).currentVersionId,
+          command.idempotencyKey,
+          command.removedAt,
+          artifactActionKinds.dataDelete,
+          command.principalId,
+          command.authorizedByPrincipalId,
+        );
+      }
+      return removed;
+    }));
+  }
+
+  #readArtifactData(artifactId: string, key: string): ArtifactDataRecord | null {
+    const row = this.#database.prepare(
+      `SELECT
+        artifact_id AS artifactId, key, revision, updated_at AS updatedAt,
+        updated_by_name AS updatedByName,
+        updated_by_principal_id AS updatedByPrincipalId,
+        value_json AS valueJson
+       FROM artifact_data
+       WHERE artifact_id = ? AND key = ?`,
+    ).get(artifactId, key);
+    return row === undefined ? null : artifactDataRowSchema.parse(row);
   }
 
   /** Create a share, or change the permission of the one that exists. */
@@ -5190,6 +5323,7 @@ export class SqliteArtifactRepository implements
     this.#addGitHistoryMirrorTablesIfMissing();
     this.#addStagedUploadGrantIfMissing();
     this.#addArtifactSharesIfMissing();
+    this.#addArtifactDataIfMissing();
     this.#installProjectImmutabilityTriggers();
     this.#database.exec(`
       CREATE INDEX IF NOT EXISTS projects_active_created
@@ -5213,6 +5347,25 @@ export class SqliteArtifactRepository implements
       ) STRICT;
       CREATE INDEX IF NOT EXISTS artifact_shares_email
         ON artifact_shares (email);
+    `);
+  }
+
+  /**
+   * Create the page-data table, keyed by artifact only.
+   * WHY: no project column, so moving a page between projects never has to touch its data.
+   */
+  #addArtifactDataIfMissing(): void {
+    this.#database.exec(`
+      CREATE TABLE IF NOT EXISTS artifact_data (
+        artifact_id TEXT NOT NULL REFERENCES artifacts(id),
+        key TEXT NOT NULL,
+        value_json TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision >= 1),
+        updated_at TEXT NOT NULL,
+        updated_by_principal_id TEXT NOT NULL,
+        updated_by_name TEXT NOT NULL,
+        PRIMARY KEY (artifact_id, key)
+      ) STRICT;
     `);
   }
 

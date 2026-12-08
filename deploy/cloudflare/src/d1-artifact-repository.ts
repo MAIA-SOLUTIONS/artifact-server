@@ -1484,6 +1484,11 @@ export function createD1ArtifactRepository(
     revokeContentAccess: () => Promise.reject(sharingUnsupported()),
     upsertArtifactShare: () => Promise.reject(sharingUnsupported()),
     moveArtifact: () => Promise.reject(moveUnsupported()),
+    // WHY: page data is built for the SQLite and Postgres stores only; a Worker deployment must fail loudly instead of pretending to save.
+    deleteArtifactData: () => Promise.reject(artifactDataUnsupported()),
+    findArtifactData: () => Promise.reject(artifactDataUnsupported()),
+    listArtifactData: () => Promise.reject(artifactDataUnsupported()),
+    upsertArtifactData: () => Promise.reject(artifactDataUnsupported()),
 
     createProject: async (command: CreateProject) => {
       if (command.installationId !== installationId) {
@@ -4311,4 +4316,8 @@ function moveUnsupported(): Error {
 
 function sharingUnsupported(): Error {
   return new Error("Sharing an artifact with a person is not available on the Cloudflare D1 deployment.");
+}
+
+function artifactDataUnsupported(): Error {
+  return new Error("Page data saved on the server is not available on the Cloudflare D1 deployment.");
 }
