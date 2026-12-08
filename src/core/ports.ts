@@ -10,6 +10,7 @@ import type {
   ArtifactState,
   ArtifactVersion,
   ArtifactRecord,
+  ArtifactDataRecord,
   ArtifactShare,
   CanonicalManifest,
   CommentAuthor,
@@ -183,6 +184,34 @@ export interface MoveArtifact {
   readonly idempotencyKey: string;
   readonly principalId: string;
   readonly targetProjectId: string;
+}
+
+/** Values used to create or replace one page-data value and journal the write. */
+export interface UpsertArtifactData {
+  readonly artifactId: string;
+  readonly authorizedByPrincipalId: string | null;
+  /** Unique per write: the action journal keeps one line for each. */
+  readonly idempotencyKey: string;
+  readonly key: string;
+  /** Refuses a new key once the artifact already holds this many. */
+  readonly maximumKeys: number;
+  readonly principalId: string;
+  readonly principalName: string;
+  readonly projectId: string;
+  readonly updatedAt: string;
+  /** Serialized JSON, already checked against the size limit. */
+  readonly valueJson: string;
+}
+
+/** Values used to remove one page-data value and journal the removal. */
+export interface DeleteArtifactData {
+  readonly artifactId: string;
+  readonly authorizedByPrincipalId: string | null;
+  readonly idempotencyKey: string;
+  readonly key: string;
+  readonly principalId: string;
+  readonly projectId: string;
+  readonly removedAt: string;
 }
 
 /** Values used to atomically tombstone one artifact. */
@@ -682,8 +711,10 @@ export interface ArtifactRepository {
   changeAccessSetting(command: ChangeArtifactAccessSetting): Promise<ArtifactState>;
   changeTags(command: ChangeArtifactTags): Promise<ArtifactState>;
   deleteArtifact(command: DeleteArtifact): Promise<ArtifactDeletion>;
+  deleteArtifactData(command: DeleteArtifactData): Promise<boolean>;
   deleteArtifactShare(command: DeleteArtifactShare): Promise<boolean>;
   findArtifact(projectId: string, artifactId: string): Promise<ArtifactRecord | null>;
+  findArtifactData(artifactId: string, key: string): Promise<ArtifactDataRecord | null>;
   findArtifactShare(artifactId: string, email: string): Promise<ArtifactShare | null>;
   /** Whether the email holds the edit permission on at least one live artifact. */
   hasEditShare(email: string): Promise<boolean>;
@@ -716,6 +747,7 @@ export interface ArtifactRepository {
     fallback: "entry" | "none",
   ): Promise<VersionContent | null>;
   listArtifactActions(command: ListArtifactActions): Promise<ArtifactActionPage>;
+  listArtifactData(artifactId: string): Promise<readonly ArtifactDataRecord[]>;
   listArtifactShares(
     projectId: string,
     artifactId: string,
@@ -729,6 +761,7 @@ export interface ArtifactRepository {
   restoreVersion(command: RestoreArtifactVersion): Promise<ArtifactState>;
   /** End content sessions and bootstraps so a lost permission stops serving at once. */
   revokeContentAccess(command: RevokeContentAccess): Promise<void>;
+  upsertArtifactData(command: UpsertArtifactData): Promise<ArtifactDataRecord>;
   upsertArtifactShare(command: UpsertArtifactShare): Promise<ArtifactShare>;
 }
 

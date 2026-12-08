@@ -170,6 +170,15 @@ export interface AuthorizePreviewContentCommand {
   readonly token: Redacted.Redacted;
 }
 
+/** Input for naming the person behind one content-host request that carries no file path. */
+export type AuthorizeContentSessionCommand =
+  | {
+    readonly contentToken: string;
+    readonly kind: "version";
+    readonly sessionToken: Redacted.Redacted | null;
+  }
+  | {readonly kind: "lease"; readonly token: Redacted.Redacted};
+
 /** Expected failures from private and public content access. */
 export type ContentAccessFailure =
   | ArtifactNotFound
@@ -184,6 +193,13 @@ interface ContentAccessOperations {
   readonly authorizePreviewContent: (
     command: AuthorizePreviewContentCommand,
   ) => Effect.Effect<VersionContent | null, ContentAccessFailure>;
+  /**
+   * The live session or Review lease that a content-host request presents.
+   * A public link opens a page without a session, so it never passes here.
+   */
+  readonly authorizeContentSession: (
+    command: AuthorizeContentSessionCommand,
+  ) => Effect.Effect<ContentSessionRecord, ContentAccessFailure>;
   readonly authorizeVersionContent: (
     command: AuthorizeVersionContentCommand,
   ) => Effect.Effect<VersionContent | null, ContentAccessFailure>;
@@ -397,6 +413,26 @@ function makeContentAccessService(
     return session === null ? yield* sessionRequired() : content;
   });
 
+  const authorizeContentSession = Effect.fn(
+    "ContentAccessService.authorizeContentSession",
+  )(function*(command: AuthorizeContentSessionCommand) {
+    const now = DateTime.formatIso(yield* dependencies.clock.now);
+    if (command.kind === "lease") {
+      const lease = yield* dependencies.repository.findPreviewLease(
+        dependencies.secrets.digest(command.token),
+        now,
+      );
+      return lease === null ? yield* sessionRequired() : lease;
+    }
+    if (command.sessionToken === null) return yield* sessionRequired();
+    const session = yield* dependencies.repository.findContentSession(
+      dependencies.secrets.digest(command.sessionToken),
+      command.contentToken,
+      now,
+    );
+    return session === null ? yield* sessionRequired() : session;
+  });
+
   const authorizePreviewContent = Effect.fn(
     "ContentAccessService.authorizePreviewContent",
   )(function*(command: AuthorizePreviewContentCommand) {
@@ -453,6 +489,7 @@ function makeContentAccessService(
 
   return ContentAccessService.of({
     locateArtifactProject,
+    authorizeContentSession,
     authorizePreviewContent,
     authorizeVersionContent,
     exchangeContentBootstrap,

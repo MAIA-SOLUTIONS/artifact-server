@@ -11,7 +11,7 @@ instructions.
 ## Route the request
 
 - For publishing, updating, opening, sharing, commenting, tagging, comparing,
-  restoring an artifact version, or managing projects, read
+  restoring an artifact version, reading or resetting what a page saved, or managing projects, read
   [artifact operations](references/artifact-operations.md). Read
   [target selection](references/target-selection.md) when the server or project
   is not already exact.
@@ -37,6 +37,11 @@ steps separate and state which installation is affected before changing it.
   `artifact_create_upload` returns: use it only in the `Authorization` header of
   that upload's file PUTs, and never print it, repeat it in chat, or store it.
 - Keep public sharing off unless the user explicitly requests it.
+- A page where a person makes choices or writes text must save them with page
+  data (`<script src="/__artifact-data.js">`, `artifactData.set`), never with
+  `localStorage`. Read them with `artifact_data_list` or `artifact_data_get`
+  instead of asking the person to copy and paste; details in
+  [artifact operations](references/artifact-operations.md).
 - Verify success from structured CLI, MCP, HTTP, or deployment health results.
   Never infer success from a command that merely started.
 

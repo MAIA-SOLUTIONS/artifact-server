@@ -307,6 +307,8 @@ export interface ArtifactAction {
     | "comment_reply"
     | "comment_resolve"
     | "comment_update"
+    | "data_delete"
+    | "data_set"
     | "delete"
     | "link"
     | "move"
@@ -408,6 +410,8 @@ const actionSchema: z.ZodType<ArtifactAction> = z.object({
     "comment_reply",
     "comment_resolve",
     "comment_update",
+    "data_delete",
+    "data_set",
     "delete",
     "link",
     "move",

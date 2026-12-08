@@ -3,6 +3,8 @@ import { Schema } from "effect";
 /** Stable error codes exposed by Artifact Server protocols. */
 export const errorCodes = {
   agentNotFound: "AGENT_NOT_FOUND",
+  artifactDataLimitExceeded: "ARTIFACT_DATA_LIMIT_EXCEEDED",
+  artifactDataNotFound: "ARTIFACT_DATA_NOT_FOUND",
   artifactNotFound: "ARTIFACT_NOT_FOUND",
   artifactMutationConflict: "ARTIFACT_MUTATION_CONFLICT",
   authorizationDenied: "AUTHORIZATION_DENIED",
@@ -54,6 +56,24 @@ const messageField = {message: Schema.String};
 /** The requested artifact does not exist in the installation. */
 export class ArtifactNotFound extends Schema.TaggedError<ArtifactNotFound>()(
   "ArtifactNotFound",
+  messageField,
+) {}
+
+/** A page-data key does not exist on the artifact. */
+export class ArtifactDataNotFound extends Schema.TaggedError<ArtifactDataNotFound>()(
+  "ArtifactDataNotFound",
+  messageField,
+) {}
+
+/** A page-data value or key count goes past what one artifact may hold. */
+export class ArtifactDataLimitExceeded extends Schema.TaggedError<ArtifactDataLimitExceeded>()(
+  "ArtifactDataLimitExceeded",
+  messageField,
+) {}
+
+/** A page-data key or value does not meet the page-data contract. */
+export class InvalidArtifactData extends Schema.TaggedError<InvalidArtifactData>()(
+  "InvalidArtifactData",
   messageField,
 ) {}
 
@@ -375,6 +395,7 @@ export class ArtifactRepositoryFailure extends Schema.TaggedError<ArtifactReposi
       "createContentBootstrap",
       "createPreviewLease",
       "createStagedUpload",
+      "deleteArtifactData",
       "deleteArtifactShare",
       "exchangeContentBootstrap",
       "linkedSource",
@@ -383,6 +404,7 @@ export class ArtifactRepositoryFailure extends Schema.TaggedError<ArtifactReposi
       "disconnectRegisteredAgent",
       "findAgentDispatch",
       "findArtifact",
+      "findArtifactData",
       "findArtifactForAdministration",
       "findArtifactProjectId",
       "findArtifactShare",
@@ -402,6 +424,7 @@ export class ArtifactRepositoryFailure extends Schema.TaggedError<ArtifactReposi
       "deleteArtifact",
       "listAgentDispatches",
       "listArtifactActions",
+      "listArtifactData",
       "listArtifactShares",
       "listArtifacts",
       "listShareCounts",
@@ -421,6 +444,7 @@ export class ArtifactRepositoryFailure extends Schema.TaggedError<ArtifactReposi
       "revokeContentAccess",
       "removeExpiredStagedUpload",
       "restoreVersion",
+      "upsertArtifactData",
       "upsertArtifactShare",
       "updateCommentReply",
       "updateCommentThread",
@@ -494,12 +518,15 @@ export class StagingStorageFailure extends Schema.TaggedError<StagingStorageFail
 const artifactServerFailureSchema = Schema.Union([
   AgentDispatchNotFound,
   AgentNotFound,
+  ArtifactDataLimitExceeded,
+  ArtifactDataNotFound,
   ArtifactNotFound,
   ArtifactMutationConflict,
   AuthenticationRequired,
   CommentNotFound,
   CommentResolved,
   DispatchStateConflict,
+  InvalidArtifactData,
   InvalidArtifactShare,
   InvalidComment,
   InvalidDispatch,

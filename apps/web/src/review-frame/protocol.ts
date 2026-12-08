@@ -96,6 +96,15 @@ export const hostMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("as-review-focus"),
     v: versionSchema,
   }),
+  z.object({
+    baseUrl: z.url(),
+    type: z.literal("as-review-lease"),
+    v: versionSchema,
+  }),
+  z.object({
+    type: z.literal("as-review-lease-failed"),
+    v: versionSchema,
+  }),
 ]);
 
 export type HostMessage = z.infer<typeof hostMessageSchema>;
@@ -130,6 +139,10 @@ export const frameMessageSchema = z.discriminatedUnion("type", [
   z.object({
     threadIds: z.array(z.string()),
     type: z.literal("as-review-unanchored"),
+    v: versionSchema,
+  }),
+  z.object({
+    type: z.literal("as-review-lease-request"),
     v: versionSchema,
   }),
 ]);
