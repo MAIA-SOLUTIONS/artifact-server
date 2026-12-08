@@ -548,6 +548,11 @@ export function createApplicationLayer(
           try: () => adapters.repository.deleteArtifact(command),
           catch: classifyDeleteFailure,
         }),
+      moveArtifact: (command) =>
+        Effect.tryPromise({
+          try: () => adapters.repository.moveArtifact(command),
+          catch: classifyMoveFailure,
+        }),
       findArtifact: (projectId, artifactId) =>
         Effect.tryPromise({
           try: () => adapters.repository.findArtifact(projectId, artifactId),
@@ -1492,6 +1497,19 @@ function classifyChangeTagsFailure(cause: unknown):
     return cause;
   }
   return repositoryFailure("changeTags", cause);
+}
+
+function classifyMoveFailure(cause: unknown):
+  | ArtifactNotFound
+  | ArtifactMutationConflict
+  | ArtifactRepositoryFailure {
+  if (
+    cause instanceof ArtifactNotFound ||
+    cause instanceof ArtifactMutationConflict
+  ) {
+    return cause;
+  }
+  return repositoryFailure("moveArtifact", cause);
 }
 
 function classifyRestoreFailure(cause: unknown):

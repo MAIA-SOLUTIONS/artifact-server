@@ -119,6 +119,7 @@ import type {
   PublicationSource,
   ProjectRepository,
   RenameProject,
+  MoveArtifact,
   RestoreArtifactVersion,
   RevokeContentAccess,
   SetProjectArchive,
@@ -185,6 +186,7 @@ const artifactActionKindSchema = z.enum([
   artifactActionKinds.commentUpdate,
   artifactActionKinds.delete,
   artifactActionKinds.link,
+  artifactActionKinds.move,
   artifactActionKinds.publish,
   artifactActionKinds.relink,
   artifactActionKinds.restore,
@@ -2170,6 +2172,118 @@ export class SqliteArtifactRepository implements
         command.limit,
       );
     });
+  }
+
+  moveArtifact(command: MoveArtifact): Promise<ArtifactState> {
+    return Promise.resolve().then(() =>
+      this.#transaction(() => {
+        const located = z.object({projectId: z.string()}).nullable().parse(
+          this.#database
+            .prepare(
+              `SELECT project_id AS projectId
+               FROM artifacts
+               WHERE id = ? AND deleted_at IS NULL`,
+            )
+            .get(command.artifactId) ?? null,
+        );
+        if (located === null) {
+          throw new ArtifactNotFound({message: "The artifact does not exist."});
+        }
+        const artifact = this.#readArtifact(located.projectId, command.artifactId);
+        if (located.projectId === command.targetProjectId) {
+          return this.#readArtifactState(
+            located.projectId,
+            artifact.id,
+            artifact.currentVersionId,
+            artifact.accessSetting,
+            true,
+          );
+        }
+        this.#assertExpectedCurrentVersion(
+          artifact,
+          command.expectedCurrentVersionId,
+        );
+        this.#assertProjectActive(command.targetProjectId);
+        // WHY: a queued or claimed dispatch is scoped to one project and may bundle threads of several pages, so the page stays put until it is delivered.
+        const held = this.#database
+          .prepare(
+            `SELECT 1 AS found
+             FROM comment_threads t
+             INNER JOIN agent_dispatches d ON d.id = t.dispatch_id
+             WHERE t.artifact_id = ? AND d.state IN ('queued', 'claimed')
+             LIMIT 1`,
+          )
+          .get(command.artifactId);
+        if (held !== undefined) {
+          throw new ArtifactMutationConflict({
+            message:
+              "Comments of this artifact are held by an agent dispatch that is not delivered yet.",
+          });
+        }
+        const target = command.targetProjectId;
+        const id = command.artifactId;
+        this.#database
+          .prepare("INSERT INTO artifact_move_grants (artifact_id) VALUES (?)")
+          .run(id);
+        for (
+          const table of [
+            "artifacts",
+            "versions",
+            "actions",
+            "comment_threads",
+            "artifact_shares",
+            "content_bootstraps",
+            "content_sessions",
+            "git_history_repositories",
+            "git_history_jobs",
+            "git_history_mappings",
+          ]
+        ) {
+          const key = table === "artifacts" ? "id" : "artifact_id";
+          this.#database
+            .prepare(`UPDATE ${table} SET project_id = ? WHERE ${key} = ?`)
+            .run(target, id);
+        }
+        this.#database
+          .prepare(
+            `UPDATE comment_replies SET project_id = ?
+             WHERE thread_id IN (SELECT id FROM comment_threads WHERE artifact_id = ?)`,
+          )
+          .run(target, id);
+        // WHY: keys are unique per project, so a record whose key is already used in the destination cannot follow the page; it is dropped rather than failing the move.
+        this.#database
+          .prepare(
+            `DELETE FROM idempotency_records
+             WHERE artifact_id = ? AND idempotency_key IN (
+               SELECT idempotency_key FROM idempotency_records WHERE project_id = ?
+             )`,
+          )
+          .run(id, target);
+        this.#database
+          .prepare("UPDATE idempotency_records SET project_id = ? WHERE artifact_id = ?")
+          .run(target, id);
+        this.#database
+          .prepare("DELETE FROM artifact_move_grants WHERE artifact_id = ?")
+          .run(id);
+        this.#insertAction(
+          target,
+          id,
+          artifact.currentVersionId,
+          command.idempotencyKey,
+          command.createdAt,
+          artifactActionKinds.move,
+          command.principalId,
+          command.authorizedByPrincipalId,
+        );
+        return this.#readArtifactState(
+          target,
+          id,
+          artifact.currentVersionId,
+          artifact.accessSetting,
+          false,
+        );
+      }),
+    );
   }
 
   restoreVersion(command: RestoreArtifactVersion): Promise<ArtifactState> {
@@ -5066,6 +5180,7 @@ export class SqliteArtifactRepository implements
     this.#addGitHistoryMirrorTablesIfMissing();
     this.#addStagedUploadGrantIfMissing();
     this.#addArtifactSharesIfMissing();
+    this.#installProjectImmutabilityTriggers();
     this.#database.exec(`
       CREATE INDEX IF NOT EXISTS projects_active_created
         ON projects (archived_at, created_at, id);
@@ -5375,6 +5490,55 @@ export class SqliteArtifactRepository implements
     });
   }
 
+  /**
+   * Keep a page's project fixed everywhere except inside a move.
+   * WHY: a stray UPDATE must still be refused, so the guards stay and a row in
+   * `artifact_move_grants`, written and removed by the move's own transaction,
+   * is the only thing that lets the project columns of that one page change.
+   */
+  #installProjectImmutabilityTriggers(): void {
+    const guarded = [
+      ["artifacts_project_update", "artifacts", "OLD.id", "artifact project cannot change"],
+      ["versions_project_update", "versions", "OLD.artifact_id", "version project cannot change"],
+      ["actions_project_update", "actions", "OLD.artifact_id", "action project cannot change"],
+      ["idempotency_project_update", "idempotency_records", "OLD.artifact_id", "idempotency project cannot change"],
+      ["content_bootstrap_project_update", "content_bootstraps", "OLD.artifact_id", "content bootstrap project cannot change"],
+      ["content_session_project_update", "content_sessions", "OLD.artifact_id", "content session project cannot change"],
+    ] as const;
+    const existing = z.array(z.object({name: z.string(), sql: z.string()})).parse(
+      this.#database.prepare(
+        "SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND name LIKE '%_project_update'",
+      ).all(),
+    );
+    const current = guarded.every(([name]) =>
+      existing.some((trigger) =>
+        trigger.name === name && trigger.sql.includes("artifact_move_grants")
+      )
+    );
+    if (current) return;
+    this.#transaction(() => {
+      this.#database.exec(`
+        CREATE TABLE IF NOT EXISTS artifact_move_grants (
+          artifact_id TEXT PRIMARY KEY
+        ) STRICT;
+      `);
+      for (const [name, table, artifactId, message] of guarded) {
+        this.#database.exec(`
+          DROP TRIGGER IF EXISTS ${name};
+          CREATE TRIGGER ${name}
+          BEFORE UPDATE OF project_id ON ${table}
+          WHEN NEW.project_id <> OLD.project_id
+            AND NOT EXISTS (
+              SELECT 1 FROM artifact_move_grants WHERE artifact_id = ${artifactId}
+            )
+          BEGIN
+            SELECT RAISE(ABORT, '${message}');
+          END;
+        `);
+      }
+    });
+  }
+
   #addProjectScopeIfMissing(installationId: string): void {
     this.#transaction(() => {
       this.#database.prepare(`
@@ -5473,13 +5637,6 @@ export class SqliteArtifactRepository implements
           SELECT RAISE(ABORT, 'artifact project not found');
         END;
 
-        CREATE TRIGGER IF NOT EXISTS artifacts_project_update
-        BEFORE UPDATE OF project_id ON artifacts
-        WHEN NEW.project_id <> OLD.project_id
-        BEGIN
-          SELECT RAISE(ABORT, 'artifact project cannot change');
-        END;
-
         CREATE TRIGGER IF NOT EXISTS artifacts_current_version_update
         BEFORE UPDATE OF current_version_id ON artifacts
         WHEN NEW.current_version_id IS NOT NULL AND NOT EXISTS (
@@ -5518,13 +5675,6 @@ export class SqliteArtifactRepository implements
           SELECT RAISE(ABORT, 'version project mismatch');
         END;
 
-        CREATE TRIGGER IF NOT EXISTS versions_project_update
-        BEFORE UPDATE OF project_id ON versions
-        WHEN NEW.project_id <> OLD.project_id
-        BEGIN
-          SELECT RAISE(ABORT, 'version project cannot change');
-        END;
-
         CREATE TRIGGER IF NOT EXISTS actions_project_insert
         BEFORE INSERT ON actions
         WHEN NOT EXISTS (
@@ -5536,13 +5686,6 @@ export class SqliteArtifactRepository implements
         )
         BEGIN
           SELECT RAISE(ABORT, 'action project mismatch');
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS actions_project_update
-        BEFORE UPDATE OF project_id ON actions
-        WHEN NEW.project_id <> OLD.project_id
-        BEGIN
-          SELECT RAISE(ABORT, 'action project cannot change');
         END;
 
         CREATE TRIGGER IF NOT EXISTS idempotency_project_insert
@@ -5558,13 +5701,6 @@ export class SqliteArtifactRepository implements
           SELECT RAISE(ABORT, 'idempotency project mismatch');
         END;
 
-        CREATE TRIGGER IF NOT EXISTS idempotency_project_update
-        BEFORE UPDATE OF project_id ON idempotency_records
-        WHEN NEW.project_id <> OLD.project_id
-        BEGIN
-          SELECT RAISE(ABORT, 'idempotency project cannot change');
-        END;
-
         CREATE TRIGGER IF NOT EXISTS content_bootstrap_project_insert
         BEFORE INSERT ON content_bootstraps
         WHEN NOT EXISTS (
@@ -5576,13 +5712,6 @@ export class SqliteArtifactRepository implements
         )
         BEGIN
           SELECT RAISE(ABORT, 'content bootstrap project mismatch');
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS content_bootstrap_project_update
-        BEFORE UPDATE OF project_id ON content_bootstraps
-        WHEN NEW.project_id <> OLD.project_id
-        BEGIN
-          SELECT RAISE(ABORT, 'content bootstrap project cannot change');
         END;
 
         CREATE TRIGGER IF NOT EXISTS content_session_project_insert
@@ -5598,12 +5727,6 @@ export class SqliteArtifactRepository implements
           SELECT RAISE(ABORT, 'content session project mismatch');
         END;
 
-        CREATE TRIGGER IF NOT EXISTS content_session_project_update
-        BEFORE UPDATE OF project_id ON content_sessions
-        WHEN NEW.project_id <> OLD.project_id
-        BEGIN
-          SELECT RAISE(ABORT, 'content session project cannot change');
-        END;
       `);
     });
     this.#database.exec(`PRAGMA user_version = ${requiredSqliteSchemaVersion};`);

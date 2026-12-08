@@ -93,6 +93,7 @@ import {
 } from "../core/errors.js";
 import {
   artifactBrowserUrl,
+  artifactLatestReviewUrl,
   artifactReviewUrl,
   contentBootstrapBrowserUrl,
   versionBrowserUrl,
@@ -214,7 +215,12 @@ const artifactStateSchema = z.object({
   version: versionRecordSchema,
 }).strict();
 const publishedVersionSchema = artifactStateSchema.extend({
-  links: z.object({artifact: z.url(), review: z.url(), version: z.url()}).strict(),
+  links: z.object({
+    artifact: z.url(),
+    latestReview: z.url(),
+    review: z.url(),
+    version: z.url(),
+  }).strict(),
 }).strict();
 const linkPathSchema = z.string().min(1).max(4_096);
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -226,6 +232,7 @@ const sourceBindingSchema = z.object({
 const linkedPublicationSchema = artifactStateSchema.extend({
   links: z.object({
     artifact: z.url(),
+    latestReview: z.url(),
     live: z.url().nullable(),
     review: z.url(),
     version: z.url(),
@@ -933,7 +940,7 @@ export function createArtifactMcpServer(
     {
       title: "Get an artifact",
       description:
-        "Get one artifact with its current immutable version, complete canonical manifest, exact full-screen Review link, stable artifact link, sharing mode, and tags in one call.",
+        "Get one artifact with its current immutable version, complete canonical manifest, links.latestReview (full-screen Review that always shows the newest version, the link to give a user), current.links.review (Review pinned to the current exact version), links.artifact (public artifacts only), sharing mode, and tags in one call.",
       inputSchema: z.object({
         artifactId: artifactIdSchema,
         projectId: optionalProjectIdSchema,
@@ -948,7 +955,7 @@ export function createArtifactMcpServer(
           manifest: manifestProjectionSchema,
           version: versionRecordSchema,
         }).strict(),
-        links: z.object({artifact: z.url()}).strict(),
+        links: z.object({artifact: z.url(), latestReview: z.url()}).strict(),
       }).strict(),
       annotations: readOnlyAnnotations,
     },
@@ -973,6 +980,11 @@ export function createArtifactMcpServer(
         ),
         links: {
           artifact: artifactBrowserUrl(applicationUrl, details.artifact.id),
+          latestReview: artifactLatestReviewUrl(
+            applicationUrl,
+            details.artifact.projectId,
+            details.artifact.id,
+          ),
         },
       };
     }),
@@ -983,7 +995,7 @@ export function createArtifactMcpServer(
     {
       title: "Open an artifact",
       description:
-        "Return the exact full-screen Review URL and raw content URL for an artifact's current or selected immutable version. Prefer reviewUrl for human review and comments. The MCP client opens URLs on the user's computer; the server never opens a browser remotely.",
+        "Return the Review URLs and raw content URL for an artifact. latestReviewUrl always shows the newest version and is the link to give a user for review and comments; reviewUrl is pinned to the current or selected exact version. The MCP client opens URLs on the user's computer; the server never opens a browser remotely.",
       inputSchema: z.object({
         artifactId: artifactIdSchema,
         projectId: optionalProjectIdSchema,
@@ -993,6 +1005,7 @@ export function createArtifactMcpServer(
         artifactId: z.string(),
         browserUrl: z.url(),
         exactVersion: z.boolean(),
+        latestReviewUrl: z.url(),
         reviewUrl: z.url(),
         versionId: z.string(),
       }),
@@ -1034,6 +1047,11 @@ export function createArtifactMcpServer(
         artifactId,
         browserUrl,
         exactVersion: versionId !== null,
+        latestReviewUrl: artifactLatestReviewUrl(
+          applicationUrl,
+          saved.version.projectId,
+          artifactId,
+        ),
         reviewUrl: artifactReviewUrl(
           applicationUrl,
           saved.version.projectId,
@@ -1266,7 +1284,7 @@ export function createArtifactMcpServer(
     {
       title: "Commit an uploaded version",
       description:
-        "After every upload-plan URL has received its exact file bytes, commit the upload as a new artifact or an optimistic new version. Returns a durable review URL for the exact version; give that URL to the user first. Retrying the same idempotency key and input returns the original result.",
+        "After every upload-plan URL has received its exact file bytes, commit the upload as a new artifact or an optimistic new version. Returns links.latestReview, a durable review URL that always shows the newest version; give that URL to the user first (links.review pins this exact version). Retrying the same idempotency key and input returns the original result.",
       inputSchema: z.object({
         idempotencyKey: idempotencyKeySchema,
         projectId: optionalProjectIdSchema,
@@ -1508,6 +1526,62 @@ export function createArtifactMcpServer(
         ),
       );
       return {artifactId, email: email.trim().toLowerCase(), removed: true as const};
+    }),
+  );
+
+  registerNudgedTool(
+    "artifact_move",
+    {
+      title: "Move an artifact to another project",
+      description:
+        "Move one artifact, with all its versions, comments, shares and content links, to another project. The artifact keeps its identifier and every link keeps working. Pass the current version ID as expectedCurrentVersionId; moving to the project the artifact is already in does nothing. The destination project must exist and not be archived. Needs an owner or a key with artifact:manage:any.",
+      inputSchema: z.object({
+        artifactId: artifactIdSchema,
+        expectedCurrentVersionId: expectedVersionSchema,
+        idempotencyKey: idempotencyKeySchema.nullable().default(null),
+        targetProjectId: projectIdSchema,
+      }).strict(),
+      outputSchema: artifactStateSchema.extend({
+        links: z.object({
+          artifact: z.url(),
+          latestReview: z.url(),
+          review: z.url(),
+          version: z.url(),
+        }).strict(),
+      }).strict(),
+      annotations: idempotentWriteAnnotations,
+    },
+    async (input) => toolResult(async () => {
+      const state = await runMcpApplicationEffect(
+        dependencies,
+        ArtifactManagementService.use((management) =>
+          management.moveArtifact({...input, principal: identity.principal})
+        ),
+      );
+      return {
+        artifact: state.artifact,
+        links: {
+          artifact: artifactBrowserUrl(applicationUrl, state.artifact.id),
+          latestReview: artifactLatestReviewUrl(
+            applicationUrl,
+            state.artifact.projectId,
+            state.artifact.id,
+          ),
+          review: artifactReviewUrl(
+            applicationUrl,
+            state.artifact.projectId,
+            state.artifact.id,
+            state.version.id,
+          ),
+          version: versionBrowserUrl(
+            applicationUrl,
+            dependencies.contentDomain,
+            state.version.contentToken,
+          ),
+        },
+        replayed: state.replayed,
+        version: state.version,
+      };
     }),
   );
 
@@ -2475,13 +2549,14 @@ function agentInstructions(mode: "local" | "remote"): string {
     "Artifacts belong to projects. Omit projectId only when the installation has one active project; otherwise call project_list and choose explicitly.",
     "For publishing, inspect the selected file or finished directory on the client, compute each relative path, byte length, media type, and SHA-256 fingerprint, call artifact_create_upload, PUT the exact bytes to every returned uploadUrl with Authorization: Bearer <uploadGrant.token>, then call artifact_commit_upload. The upload grant works only for that upload; never print it or repeat it in chat.",
     "To give specific people access, pass share: [{email, permission}] in artifact_commit_upload's new_artifact target, or use artifact_share_list, artifact_share_set, and artifact_share_remove on an existing artifact. Permissions are read (see the page), comment (also comment), and edit (also publish a new version of that page). Sharing needs the right to share; a person need not have signed in yet.",
-    "After publishing, always give the user links.review first so they can see the exact version full screen and comment. Mention links.version second when the raw artifact is useful. Do not put content bootstrap URLs or credentials in chat.",
+    "After publishing, always give the user links.latestReview first: it opens the artifact full screen, can be commented on, and always shows the newest version, so a tab or bookmark the user keeps stays current when you publish again. links.review is the same page pinned to this exact version; give it only when the user asks for that exact version. Mention links.version second when the raw artifact is useful. Never give the user links.artifact (/artifacts/<id>): it only works for public artifacts and answers CONTENT_NOT_PUBLIC for private ones. Do not put content bootstrap URLs or credentials in chat.",
     "When publishing a new version, first call artifact_get and pass its current version ID as expectedCurrentVersionId. On conflict, inspect the new current version before retrying.",
     "Use a stable application idempotency key when retrying the same mutation. Use a new key only for an intentional new operation.",
     "Reviewers leave comment threads on an artifact version. Use comment_list and comment_get to read them, comment_create, comment_reply, and comment_update to write, comment_resolve to close or reopen a thread, and comment_delete to remove one you own; deleting a thread also deletes its replies. Sent comments cannot be deleted while their dispatch is queued, claimed, or delivered. comment_clear removes every resolved thread — or all threads — on one artifact at once and reports how many sent comments it skipped.",
     "comment_list hides threads an agent dispatch currently holds unless you pass dispatched: \"include\" or \"only\"; comment_get still reads a dispatched thread directly by id.",
     "dispatch_inbox is this caller's mailbox for annotation bundles a reviewer dispatched to it: list registers the caller as a mailbox-tier agent and shows its queued dispatches, claim takes the oldest one as a rendered message, and delivered or failed reports the outcome. Address a delivered bundle's threads with comment_reply, then comment_resolve.",
-    "artifact_get returns the current complete manifest, current.links.review for exact full-screen Review, and links.artifact for the moving latest version. artifact_open returns reviewUrl for exact full-screen Review and browserUrl for raw immutable content. Prefer the Review URL for human handoff, and never describe browserUrl as a Review link. A remote server never opens a browser on the server machine.",
+    "artifact_get returns the current complete manifest, links.latestReview for the full-screen Review that always shows the newest version, and current.links.review for the Review pinned to the current exact version. links.artifact is the public stable link: it works only for public artifacts, so do not hand it to a user for a private one. artifact_open returns latestReviewUrl (newest version, preferred for human handoff), reviewUrl for an exact version, and browserUrl for raw immutable content. Hand people latestReviewUrl, and never describe browserUrl as a Review link. A remote server never opens a browser on the server machine.",
+    "To file an artifact under another project, call artifact_move with targetProjectId (see project_list) and the current version ID. The artifact keeps its identifier, versions, comments, shares and links; only its project changes. Only an owner or a key with artifact:manage:any may move.",
     mode === "local"
       ? "This is a local MCP connection, but the MCP protocol still carries metadata rather than file bytes. Use the bundled Artifact Server skill or CLI to upload a local path."
       : "This is a remote MCP connection. The server cannot read paths on the agent's computer; use the returned upload plan or the bundled Artifact Server skill.",
@@ -2586,6 +2661,11 @@ function publishedVersionProjection(
     artifact: published.artifact,
     links: {
       artifact: artifactBrowserUrl(applicationUrl, published.artifact.id),
+      latestReview: artifactLatestReviewUrl(
+        applicationUrl,
+        published.version.projectId,
+        published.artifact.id,
+      ),
       review: artifactReviewUrl(
         applicationUrl,
         published.version.projectId,
@@ -2872,11 +2952,16 @@ function successResult<Value extends object>(value: Value, summary?: string) {
 
 function publicationSummary(published: {
   readonly artifact: {readonly name: string};
-  readonly links: {readonly review: string; readonly version: string};
+  readonly links: {
+    readonly latestReview: string;
+    readonly review: string;
+    readonly version: string;
+  };
 }): string {
   return [
     `Published ${JSON.stringify(published.artifact.name)}.`,
-    `Review and comment: ${published.links.review}`,
+    `Link to give the user (always opens the newest version): ${published.links.latestReview}`,
+    `This exact version only: ${published.links.review}`,
     `Raw artifact: ${published.links.version}`,
   ].join("\n");
 }

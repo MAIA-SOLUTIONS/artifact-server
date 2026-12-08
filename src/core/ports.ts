@@ -174,6 +174,17 @@ export interface ChangeArtifactTags {
   readonly tags: readonly string[];
 }
 
+/** Values used to atomically move one artifact, with its whole history, to another project. */
+export interface MoveArtifact {
+  readonly artifactId: string;
+  readonly authorizedByPrincipalId: string | null;
+  readonly createdAt: string;
+  readonly expectedCurrentVersionId: string;
+  readonly idempotencyKey: string;
+  readonly principalId: string;
+  readonly targetProjectId: string;
+}
+
 /** Values used to atomically tombstone one artifact. */
 export interface DeleteArtifact {
   readonly artifactId: string;
@@ -687,6 +698,7 @@ export interface ArtifactRepository {
     artifactId: string,
     versionId: string,
   ): Promise<ArtifactVersion | null>;
+  moveArtifact(command: MoveArtifact): Promise<ArtifactState>;
   findCurrentVersion(
     projectId: string | null,
     artifactId: string,

@@ -62,23 +62,27 @@ Every successful publication returns structured data and a short text summary.
 ```json
 {
   "links": {
-    "review": "https://artifacts.example.com/review?...&view=focus",
+    "latestReview": "https://artifacts.example.com/review?artifact=art_example&project=prj_example&view=focus",
+    "review": "https://artifacts.example.com/review?...&version=ver_example&view=focus",
     "artifact": "https://artifacts.example.com/artifacts/art_example",
     "version": "https://ver-example.content.example.com/"
   }
 }
 ```
 
-The server instructions tell the agent to share `links.review` first. This link opens the exact version full screen with comments.
+The server instructions tell the agent to share `links.latestReview` first. This link opens the artifact full screen with comments and has no `version` parameter, so the page always shows the newest version: a tab or bookmark the person keeps follows later publications on its own.
 
-`links.artifact` follows the current version. `links.version` opens the immutable raw artifact without the Artifact Server interface.
+`links.review` is the same page pinned to this exact version (it carries `version=`); give it only when the person asks for that exact version. `links.version` opens the immutable raw artifact without the Artifact Server interface.
+
+`links.artifact` (`/artifacts/<id>`) only answers for artifacts whose access is a public link; for a private artifact it returns `CONTENT_NOT_PUBLIC`. Agents must not hand it to a person for a private artifact.
 
 The agent must not place bootstrap URLs, access tokens, or credentials in chat.
 
-Read operations use the same link roles. `artifact_get.current.links.review`
-opens the current exact version in full-screen Review. `artifact_open.reviewUrl`
-opens the selected exact version in Review, while `artifact_open.browserUrl`
-opens its raw immutable content. Agents should hand people the Review URL.
+Read operations use the same link roles. `artifact_get.links.latestReview` and
+`artifact_open.latestReviewUrl` open the newest version in full-screen Review and
+are the links to hand people. `artifact_get.current.links.review` opens the
+current exact version, `artifact_open.reviewUrl` the selected exact version, and
+`artifact_open.browserUrl` its raw immutable content.
 
 ## Tool groups
 
@@ -88,12 +92,26 @@ opens its raw immutable content. Agents should hand people the Review URL.
 | Projects | `project_list`, `project_create`, `project_rename`, `project_archive`, `project_unarchive` |
 | Artifacts | `artifact_list`, `artifact_get`, `artifact_open`, `artifact_version_list`, `artifact_diff` |
 | Publication | `artifact_create_upload`, `artifact_commit_upload` |
-| Management | `artifact_set_visibility`, `artifact_set_tags`, `artifact_restore_version`, `artifact_delete` |
+| Management | `artifact_set_visibility`, `artifact_set_tags`, `artifact_move`, `artifact_restore_version`, `artifact_delete` |
 | Sharing | `artifact_share_list`, `artifact_share_set`, `artifact_share_remove` |
 | Comments | `comment_list`, `comment_get`, `comment_create`, `comment_reply`, `comment_update`, `comment_resolve`, `comment_delete` |
 | Git history planning | `project_git_history_status`, `project_git_history_estimate` |
 
 Linked-artifact tools appear only when the deployment enables linked artifacts.
+
+## Move an artifact to another project
+
+`artifact_move` files an existing artifact under another project: `{artifactId,
+targetProjectId, expectedCurrentVersionId, idempotencyKey?}`. The artifact keeps
+its identifier, versions, comments, shares, content tokens and links; only its
+project changes, and the action history records a `move`. It needs an owner or a
+key carrying `artifact:manage:any`. The destination must exist and not be
+archived. A conflict (409) means the artifact has a newer version or its comments
+are held by an agent dispatch that is not delivered yet. Moving to the project the
+artifact is already in changes nothing.
+
+The HTTP equivalent is `POST /api/v1/artifacts/:artifactId/move` with
+`{projectId, expectedCurrentVersionId}` and an optional `Idempotency-Key` header.
 
 ## Share with specific people
 

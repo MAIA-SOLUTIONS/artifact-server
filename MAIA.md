@@ -107,6 +107,63 @@ Remove (désactivation). Aucune nouvelle feuille de style : les blocs reprennent
 - Aucun e-mail n'est envoyé à l'invité : le lien de la page se copie dans la fenêtre Share.
 - Pas de partage « à un groupe » ni de lien d'invitation.
 
+## Suivi de la dernière version, déplacement entre projets, sélection de texte
+
+Trois demandes d'usage, traitées ensemble.
+
+### Suivi de la dernière version
+
+Avant, `links.review` contenait `&version=<id>` et la page de lecture réécrivait la version courante dans l'adresse : un onglet
+restait sur l'ancienne version, même après F5.
+
+| Sujet | Règle |
+|---|---|
+| Lien à donner | `links.latestReview` : `/review?artifact=&project=&view=focus`, sans `version`. Présent à la publication (HTTP, MCP, CLI), dans `GET /api/v1/artifacts/:id` (`links.latestReview`), dans `artifact_get` (`links.latestReview`) et `artifact_open` (`latestReviewUrl`). `links.review` reste exact (version figée, contrat amont). |
+| Suivi | La page suit la dernière version quand l'adresse n'a pas de `version` ou que la version affichée est la courante. Une ancienne version choisie dans l'historique reste affichée, et son `version` reste dans l'adresse. |
+| Adresse | En suivi, `replaceState` n'écrit pas `version` : F5 et favori ouvrent toujours la dernière version. |
+| Cadence | Relecture toutes les 20 s (`versionFollowIntervalMilliseconds`), rien quand l'onglet est caché, une relecture au retour sur l'onglet (`visibilitychange`, déjà géré par `useCommentPoll`). Les artefacts liés à un fichier gardent 7 s. |
+| Bascule | « Nouvelle version affichée » (zone `role="status"` toujours présente, effacée après 8 s). Si un commentaire est en cours de saisie (brouillon non vide pour cette page), la page ne bascule pas : « Une nouvelle version est disponible. » avec le bouton « Afficher la nouvelle version ». |
+| Code | Logique pure dans `apps/web/src/review/version-follow.ts`, testée par `tests/client/version-follow.test.ts`. |
+
+Les consignes MCP (`agentInstructions`, descriptions d'outils), `docs/mcp.md`, `docs/cli.md` et le skill `skills/artifact-server`
+recommandent `links.latestReview`. `links.artifact` (`/artifacts/<id>`) ne marche que pour une page publique (`CONTENT_NOT_PUBLIC`
+sinon) : les consignes disent de ne pas le donner pour une page privée. Pour une personne connectée, `/artifacts/<id>` d'une page
+privée redirige maintenant (302) vers le `/review` sans `version` ; sans session, l'erreur `CONTENT_NOT_PUBLIC` reste.
+
+Limite : un texte en cours de saisie dans la fenêtre de commentaire de la page elle-même (mode Annotate, avant envoi) n'est pas
+vu par la détection de brouillon ; seuls les brouillons de la colonne de commentaires le sont.
+
+### Déplacer une page vers un autre projet
+
+| Élément | Détail |
+|---|---|
+| HTTP | `POST /api/v1/artifacts/:artifactId/move`, corps `{projectId, expectedCurrentVersionId}` (`projectId` = projet de destination), en-tête `Idempotency-Key` facultatif. Réponse : état de la page (`artifact`, `version`, `replayed`, `links` avec `latestReview`). 404 si la page ou le projet n'existe pas, 409 si la version a changé, si le projet est archivé ou si des commentaires sont tenus par un envoi à un agent non livré, 403 sans droit. |
+| Droits | Propriétaire (rôle `administrator`) ou clé avec `artifact:manage:any` (`requireArtifactMove`). Un invité ne peut pas. |
+| MCP | `artifact_move` : `{artifactId, targetProjectId, expectedCurrentVersionId, idempotencyKey?}`. |
+| CLI | `artifactserver move <page> --project <destination> (--expected-version <id> | --from-project <id>)`. |
+| Interface | Panneau de détails, ligne « Project » : un menu pour choisir le projet (propriétaires seulement). La page reste ouverte et le catalogue suit. |
+| Ce qui suit la page | Identifiant, versions et jetons de contenu, commentaires et réponses, partages, étiquettes, sessions et amorces de contenu, historique des actions (une ligne `move` est ajoutée), enregistrements d'idempotence (sauf si la même clé existe déjà dans la destination : supprimés), état Git history. |
+| Répété | Déplacer vers le projet où la page est déjà ne fait rien (`replayed: true`, pas de ligne d'historique). |
+
+SQLite : les déclencheurs `*_project_update` qui interdisent de changer le projet d'une ligne sont gardés, mais laissent passer la
+page dont l'identifiant figure dans `artifact_move_grants`, table remplie puis vidée par la transaction du déplacement
+(schéma 15). PostgreSQL : migration 14 `artifact_move`, qui autorise `move` dans `actions` et rend différables les clés
+étrangères composites qui contiennent `project_id` ; le déplacement les vérifie au commit. D1 (Cloudflare) refuse
+explicitement, comme pour le partage.
+
+Limites : le projet d'une page reste le choix du client pour les lectures (`projectId`), donc un appel `artifact_get` sans
+`projectId` demande de choisir dès qu'il y a plusieurs projets actifs. Les commentaires d'un envoi déjà livré gardent leur
+ligne d'envoi dans l'ancien projet.
+
+### Sélection de texte dans la page de lecture
+
+Le visualiseur ouvrait la fenêtre de commentaire dès qu'un texte était sélectionné (mode `comment`) et lui donnait le focus, ce qui
+empêchait de copier. En mode Interact (lecture, par défaut), `viewerModeFor` choisit maintenant le mode `selection` du visualiseur :
+la sélection fait seulement apparaître une petite barre « Copy / Comment » près du texte, sans prendre le focus ni effacer la
+sélection (Cmd+C et menu du clic droit marchent). Commenter exige un clic sur « Comment », ou le mode Annotate activé volontairement
+(qui garde l'ouverture immédiate). Taper une lettre après une sélection n'ouvre plus de commentaire hors mode Annotate
+(`isTypeToCommentOutsideAnnotate`, `apps/web/src/review-frame/selection-policy.ts`, `tests/client/review-selection-policy.test.ts`).
+
 ## Vérifications
 
 Faites sur le Mac : `pnpm typecheck`, `pnpm lint`, `pnpm build`, `pnpm test` (voir `project/evidence/local-foundation.json`),

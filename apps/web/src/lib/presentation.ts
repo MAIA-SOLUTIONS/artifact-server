@@ -95,6 +95,8 @@ export function actionLabel(value: ArtifactAction["action"]): string {
       return "Resolved comment";
     case "comment_update":
       return "Edited comment";
+    case "move":
+      return "Moved to another project";
     case "delete":
       return "Tombstoned artifact";
     case "publish":
