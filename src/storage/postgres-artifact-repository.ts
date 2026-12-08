@@ -105,6 +105,7 @@ import type {
   RecordAgentActivity,
   RegisterAgent,
   RenameProject,
+  MoveArtifact,
   RestoreArtifactVersion,
   RevokeContentAccess,
   SetProjectArchive,
@@ -165,6 +166,7 @@ const uploadStatusSchema = z.enum([
   uploadStatuses.open,
 ]);
 const artifactActionKindSchema = z.enum([
+  artifactActionKinds.move,
   artifactActionKinds.changeAccess,
   artifactActionKinds.changeTags,
   artifactActionKinds.commentCreate,
@@ -2008,6 +2010,125 @@ export class PostgresArtifactRepository implements
         z.array(artifactActionRowSchema).parse(rows),
         command.limit,
       );
+    }));
+  }
+
+  async moveArtifact(command: MoveArtifact): Promise<ArtifactState> {
+    const installationId = this.#installationId;
+    return this.#database.run(Effect.gen({self: this}, function*() {
+      const sql = yield* SqlClient;
+      return yield* sql.withTransaction(Effect.gen({self: this}, function*() {
+        const located = z.object({projectId: z.string()}).nullable().parse(
+          (yield* sql.unsafe<object>(
+            `SELECT project_id AS "projectId"
+             FROM artifacts
+             WHERE installation_id = $1 AND id = $2 AND deleted_at IS NULL
+             FOR UPDATE`,
+            [installationId, command.artifactId],
+          ))[0] ?? null,
+        );
+        if (located === null) {
+          return yield* new ArtifactNotFound({message: "The artifact does not exist."});
+        }
+        const artifact = yield* this.#readArtifact(
+          located.projectId,
+          command.artifactId,
+          false,
+        );
+        if (located.projectId === command.targetProjectId) {
+          return yield* this.#readArtifactState(
+            located.projectId,
+            artifact.id,
+            artifact.currentVersionId,
+            artifact.accessSetting,
+            true,
+          );
+        }
+        yield* assertExpectedVersion(artifact, command.expectedCurrentVersionId);
+        yield* this.#assertProjectActive(command.targetProjectId);
+        // WHY: a queued or claimed dispatch is scoped to one project and may bundle threads of several pages, so the page stays put until it is delivered.
+        const held = yield* sql.unsafe<object>(
+          `SELECT 1 AS found
+           FROM comment_threads t
+           INNER JOIN agent_dispatches d
+             ON d.installation_id = t.installation_id AND d.id = t.dispatch_id
+           WHERE t.installation_id = $1 AND t.artifact_id = $2
+             AND d.state IN ('queued', 'claimed')
+           LIMIT 1`,
+          [installationId, command.artifactId],
+        );
+        if (held.length > 0) {
+          return yield* new ArtifactMutationConflict({
+            message:
+              "Comments of this artifact are held by an agent dispatch that is not delivered yet.",
+          });
+        }
+        // WHY: the project-scoped foreign keys are deferrable (migration 14); they are verified once at commit, when every row of the page carries the new project.
+        yield* sql.unsafe("SET CONSTRAINTS ALL DEFERRED");
+        const id = command.artifactId;
+        const target = command.targetProjectId;
+        // WHY: keys are unique per project, so a record whose key is already used in the destination cannot follow the page; it is dropped rather than failing the move.
+        yield* sql.unsafe(
+          `DELETE FROM idempotency_records source
+           WHERE source.installation_id = $1 AND source.artifact_id = $2
+             AND EXISTS (
+               SELECT 1 FROM idempotency_records taken
+               WHERE taken.installation_id = source.installation_id
+                 AND taken.project_id = $3
+                 AND taken.idempotency_key = source.idempotency_key
+             )`,
+          [installationId, id, target],
+        );
+        for (
+          const table of [
+            "artifacts",
+            "versions",
+            "idempotency_records",
+            "actions",
+            "content_bootstraps",
+            "content_sessions",
+            "comment_threads",
+            "artifact_shares",
+            "git_history_repositories",
+            "git_history_jobs",
+            "git_history_mappings",
+          ]
+        ) {
+          const key = table === "artifacts" ? "id" : "artifact_id";
+          yield* sql.unsafe(
+            `UPDATE ${table} SET project_id = $1
+             WHERE installation_id = $2 AND ${key} = $3`,
+            [target, installationId, id],
+          );
+        }
+        yield* sql.unsafe(
+          `UPDATE comment_replies SET project_id = $1
+           WHERE installation_id = $2 AND thread_id IN (
+             SELECT id FROM comment_threads
+             WHERE installation_id = $2 AND artifact_id = $3
+           )`,
+          [target, installationId, id],
+        );
+        yield* this.#insertAction(
+          {
+            artifactId: id,
+            authorizedByPrincipalId: command.authorizedByPrincipalId,
+            createdAt: command.createdAt,
+            idempotencyKey: command.idempotencyKey,
+            principalId: command.principalId,
+            projectId: target,
+          },
+          artifactActionKinds.move,
+          artifact.currentVersionId,
+        );
+        return yield* this.#readArtifactState(
+          target,
+          id,
+          artifact.currentVersionId,
+          artifact.accessSetting,
+          false,
+        );
+      }));
     }));
   }
 

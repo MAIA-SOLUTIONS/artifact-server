@@ -36,6 +36,10 @@ export interface AuthorizationOperations {
   readonly requireArtifactSharing: (
     principal: Principal,
   ) => Effect.Effect<void, AuthorizationDenied>;
+  /** Moving an artifact to another project: owners and keys that manage every artifact. */
+  readonly requireArtifactMove: (
+    principal: Principal,
+  ) => Effect.Effect<void, AuthorizationDenied>;
   readonly requireArtifactListing: (
     principal: Principal,
   ) => Effect.Effect<void, AuthorizationDenied>;
@@ -131,6 +135,19 @@ function makeAuthorizationService(
       isHumanAdministrator(principal) ||
       hasCapability(principal, principalCapabilities.manageAnyArtifact) ||
       hasCapability(principal, principalCapabilities.shareArtifacts)
+    ) {
+      return;
+    }
+    yield* denied();
+  });
+
+  const requireArtifactMove = Effect.fn(
+    "AuthorizationService.requireArtifactMove",
+  )(function*(principal: Principal) {
+    yield* requireInstallation(principal);
+    if (
+      isHumanAdministrator(principal) ||
+      hasCapability(principal, principalCapabilities.manageAnyArtifact)
     ) {
       return;
     }
@@ -322,6 +339,7 @@ function makeAuthorizationService(
     requireInstallationAdministration,
     requireNotGuest,
     requireArtifactSharing,
+    requireArtifactMove,
     requireArtifactListing,
     requireArtifactCreation,
     requireArtifactManagement,

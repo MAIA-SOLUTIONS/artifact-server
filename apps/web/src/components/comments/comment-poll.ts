@@ -95,6 +95,7 @@ export function useCommentListOwnership(): CommentListOwnership {
 export function useCommentPoll(
   poll: () => Promise<void>,
   enabled: boolean,
+  intervalMilliseconds: number = commentPollIntervalMilliseconds,
 ): void {
   const latest = useRef(poll);
   useEffect(() => {
@@ -111,7 +112,7 @@ export function useCommentPoll(
       stop();
       timer = window.setInterval(() => {
         void latest.current();
-      }, commentPollIntervalMilliseconds);
+      }, intervalMilliseconds);
     };
     const onVisibility = (): void => {
       if (document.hidden) {
@@ -129,5 +130,5 @@ export function useCommentPoll(
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [enabled]);
+  }, [enabled, intervalMilliseconds]);
 }

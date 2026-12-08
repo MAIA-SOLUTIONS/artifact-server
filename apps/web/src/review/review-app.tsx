@@ -39,9 +39,21 @@ import {Dialog} from "@base-ui/react/dialog";
 import {Popover} from "@base-ui/react/popover";
 import {motion} from "motion/react";
 
-import {setDraftPrincipal, writeDraft} from "@/components/comments/comment-drafts";
+import {
+  hasUnsentDraftFor,
+  setDraftPrincipal,
+  writeDraft,
+} from "@/components/comments/comment-drafts";
 import {useDocumentTitle} from "@/lib/document-title";
-import {useCommentPoll} from "@/components/comments/comment-poll";
+import {
+  commentPollIntervalMilliseconds,
+  useCommentPoll,
+} from "@/components/comments/comment-poll";
+import {
+  addressVersionId,
+  decideVersionFollow,
+  versionFollowIntervalMilliseconds,
+} from "./version-follow";
 import {
   api,
   ApiError,
@@ -57,6 +69,7 @@ import {
 } from "@/api/client";
 import {
   actionLabel,
+  errorMessage,
   formatBytes,
   formatTimestamp,
   sourceDriftDescription,
@@ -535,6 +548,9 @@ function ArtifactReview({
   const [selectedPath, setSelectedPath] = useState<string | null>(
     initialLocation.path,
   );
+  // "switched": the page moved to a newer version by itself; "offer": a newer
+  // version exists and waits for a click because a comment is being typed.
+  const [followNotice, setFollowNotice] = useState<"offer" | "switched" | null>(null);
   const [query, setQuery] = useState("");
   const searchQuery = useDeferredValue(query.trim());
   const [catalogCommentFilter, setCatalogCommentFilter] = useState<CatalogCommentFilter>("all");
@@ -558,6 +574,16 @@ function ArtifactReview({
   const [selectedVersion, setSelectedVersion] = useState<ArtifactVersion | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<Error | null>(null);
+  const detailsRef = useRef<ArtifactDetails | null>(null);
+  const selectedVersionIdRef = useRef<string | null>(null);
+  const selectedPathRef = useRef<string | null>(null);
+  const selectedVersionRef = useRef<ArtifactVersion | null>(null);
+  const followNoticeRef = useRef<"offer" | "switched" | null>(null);
+  detailsRef.current = details;
+  selectedVersionIdRef.current = selectedVersionId;
+  selectedPathRef.current = selectedPath;
+  selectedVersionRef.current = selectedVersion;
+  followNoticeRef.current = followNotice;
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("details");
   const [catalogOpen, setCatalogOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(readInitialInspectorOpen);
@@ -621,6 +647,7 @@ function ArtifactReview({
   }, [htmlAnnotateModeActive]);
   const followCommentVersion = useCallback((versionId: string): void => {
     setDetailError(null);
+    setFollowNotice(null);
     setSelectedVersionId(versionId);
     setSelectedPath(null);
   }, []);
@@ -833,19 +860,86 @@ function ArtifactReview({
     };
   }, [projectId, selectedArtifactId]);
 
-  const refreshLinkedDetails = useCallback(async (): Promise<void> => {
+  const principalId = session.principal.id;
+  const refreshDetails = useCallback(async (): Promise<void> => {
     if (selectedArtifactId === null || projectId === "") return;
     try {
-      setDetails(await api.artifact(projectId, selectedArtifactId));
+      const loaded = await api.artifact(projectId, selectedArtifactId);
+      const known = detailsRef.current;
+      // WHY: the answer can arrive after the reader moved to another artifact.
+      if (known === null || known.artifact.id !== loaded.artifact.id) return;
+      const latestVersionId = loaded.current.version.id;
+      const decision = decideVersionFollow({
+        draftActive: hasUnsentDraftFor(principalId, loaded.artifact.id),
+        knownCurrentVersionId: known.current.version.id,
+        latestVersionId,
+        offerPending: followNoticeRef.current === "offer",
+        selectedVersionId: selectedVersionIdRef.current,
+      });
+      if (latestVersionId === known.current.version.id) {
+        // WHY: replacing an unchanged record would re-render the preview on every poll.
+        if (
+          session.capabilities.linkedArtifacts
+          || JSON.stringify(known.artifact) !== JSON.stringify(loaded.artifact)
+          || known.viewerPermission !== loaded.viewerPermission
+        ) {
+          setDetails(loaded);
+        }
+        return;
+      }
+      const loadedVersions = await api.versions(projectId, loaded.artifact.id);
+      if (detailsRef.current?.artifact.id !== loaded.artifact.id) return;
+      setDetails(loaded);
+      setVersions(loadedVersions);
+      setItems((current) => current.map((item) => item.artifact.id === loaded.artifact.id
+        ? {...item, artifact: loaded.artifact}
+        : item));
+      if (decision.kind === "switch") {
+        setSelectedVersionId(latestVersionId);
+        const path = selectedPathRef.current;
+        if (
+          path !== null
+          && !loaded.current.manifest.entries.some((entry) => entry.path === path)
+        ) {
+          setSelectedPath(null);
+        }
+        setFollowNotice("switched");
+      } else if (decision.kind === "offer") {
+        setFollowNotice("offer");
+      }
     } catch {
       // Ambient freshness never replaces the last readable artifact state.
     }
-  }, [projectId, selectedArtifactId]);
+  }, [principalId, projectId, selectedArtifactId, session.capabilities.linkedArtifacts]);
 
   useCommentPoll(
-    refreshLinkedDetails,
-    session.capabilities.linkedArtifacts && details?.sourceBinding !== undefined,
+    refreshDetails,
+    selectedArtifactId !== null && projectId !== "" && details !== null,
+    session.capabilities.linkedArtifacts && details?.sourceBinding !== undefined
+      ? commentPollIntervalMilliseconds
+      : versionFollowIntervalMilliseconds,
   );
+
+  const showOfferedVersion = useCallback((): void => {
+    const latest = detailsRef.current?.current;
+    if (latest === undefined) return;
+    setSelectedVersionId(latest.version.id);
+    const path = selectedPathRef.current;
+    if (path !== null && !latest.manifest.entries.some((entry) => entry.path === path)) {
+      setSelectedPath(null);
+    }
+    setFollowNotice(null);
+  }, []);
+
+  useEffect(() => {
+    if (followNotice !== "switched") return undefined;
+    const timer = window.setTimeout(() => setFollowNotice(null), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [followNotice]);
+
+  useEffect(() => {
+    setFollowNotice(null);
+  }, [selectedArtifactId, projectId]);
 
   const loadActions = useCallback(async (cursor: string | null): Promise<void> => {
     if (selectedArtifactId === null || projectId === "") return;
@@ -878,9 +972,13 @@ function ArtifactReview({
       return undefined;
     }
     if (selectedVersionId === details.current.version.id) {
-      setSelectedVersion(details.current);
+      // WHY: a saved version never changes, so keeping the loaded record keeps the preview from reloading.
+      setSelectedVersion((held) => held?.version.id === details.current.version.id
+        ? held
+        : details.current);
       return undefined;
     }
+    if (selectedVersionRef.current?.version.id === selectedVersionId) return undefined;
     let current = true;
     setSelectedVersion(null);
     void (async () => {
@@ -904,16 +1002,37 @@ function ArtifactReview({
   }, [details, projectId, selectedArtifactId, selectedVersionId]);
 
   useEffect(() => {
+    // WHY: an address without `version` (a followed page, or a history entry written by one) means "the newest".
+    if (
+      details !== null
+      && details.artifact.id === selectedArtifactId
+      && selectedVersionId === null
+    ) {
+      setSelectedVersionId(details.current.version.id);
+    }
+  }, [details, selectedArtifactId, selectedVersionId]);
+  const addressVersion = addressVersionId({
+    currentVersionId: details?.current.version.id ?? null,
+    offerPending: followNotice === "offer",
+    selectedVersionId,
+  });
+  useEffect(() => {
     const href = reviewHref({
       artifactId: selectedArtifactId,
       path: selectedPath,
       projectId,
-      versionId: selectedVersionId,
+      versionId: addressVersion,
       view: focusMode ? "focus" : null,
     });
     window.history.replaceState(null, "", href);
     window.sessionStorage.setItem("artifact-review-return-url", href);
-  }, [focusMode, projectId, selectedArtifactId, selectedPath, selectedVersionId]);
+  }, [
+    addressVersion,
+    focusMode,
+    projectId,
+    selectedArtifactId,
+    selectedPath,
+  ]);
 
   useEffect(() => {
     const restoreLocation = (): void => {
@@ -983,6 +1102,22 @@ function ArtifactReview({
     directHuman && session.principal.membershipRole === "administrator"
   ) || session.principal.capabilities.includes("artifact:manage:any")
     || session.principal.capabilities.includes("artifact:share");
+  const canMoveArtifacts = (
+    directHuman && session.principal.membershipRole === "administrator"
+  ) || session.principal.capabilities.includes("artifact:manage:any");
+  const moveArtifact = async (targetProjectId: string): Promise<void> => {
+    if (details === null) return;
+    const moved = await api.moveArtifact(
+      details.artifact.id,
+      targetProjectId,
+      details.artifact.currentVersionId,
+      crypto.randomUUID(),
+    );
+    // WHY: stay on the page; the catalog follows it into its new project.
+    setCatalogKnownTags([]);
+    setCatalogTagFilters([]);
+    setProjectId(moved.artifact.projectId);
+  };
   const canDeleteAnyComment = (
     session.principal.kind === "human"
     && session.principal.authorizedByPrincipalId === null
@@ -1015,7 +1150,7 @@ function ArtifactReview({
       artifactId: selectedArtifactId,
       path,
       projectId,
-      versionId: selectedVersionId,
+      versionId: addressVersion,
       view: focusMode ? "focus" : null,
     }));
     setSelectedPath(path);
@@ -1173,25 +1308,25 @@ function ArtifactReview({
       artifactId: selectedArtifactId,
       path: selectedPath,
       projectId,
-      versionId: selectedVersionId,
+      versionId: addressVersion,
       view: "focus",
     }));
     setFocusCommentsOpen(false);
     setFocusControlsCollapsed(false);
     setFocusMode(true);
-  }, [projectId, selectedArtifactId, selectedPath, selectedVersionId]);
+  }, [addressVersion, projectId, selectedArtifactId, selectedPath]);
   const exitFocusMode = useCallback((): void => {
     window.history.pushState(null, "", reviewHref({
       artifactId: selectedArtifactId,
       path: selectedPath,
       projectId,
-      versionId: selectedVersionId,
+      versionId: addressVersion,
       view: null,
     }));
     setFocusCommentsOpen(false);
     setFocusControlsCollapsed(false);
     setFocusMode(false);
-  }, [projectId, selectedArtifactId, selectedPath, selectedVersionId]);
+  }, [addressVersion, projectId, selectedArtifactId, selectedPath]);
   useEffect(() => {
     const handleReviewShortcut = (event: KeyboardEvent): void => {
       if (homeOpen || reviewShortcutBlocked(event)) return;
@@ -1665,7 +1800,7 @@ function ArtifactReview({
                       onClick={() => setHtmlAnnotateModeActive((active) => !active)}
                       title={htmlAnnotateModeActive
                         ? "Annotate mode: click an element or select text to comment. Press Escape to interact."
-                        : "Interact mode: links and controls work normally. Select text or turn annotation mode back on to comment."}
+                        : "Interact mode: links and controls work normally. Select text to copy it or to get a Comment button; turn annotation mode on to comment by clicking."}
                       type="button"
                     >
                       <HugeiconsIcon aria-hidden="true" icon={Edit02Icon} strokeWidth={1.8} />
@@ -1791,7 +1926,7 @@ function ArtifactReview({
                   active={htmlAnnotateModeActive}
                   label={htmlAnnotateModeActive
                     ? "Annotate mode: click an element or select text to comment. Press Escape to interact."
-                    : "Interact mode: links and controls work normally. Select text or turn annotation mode back on to comment."}
+                    : "Interact mode: links and controls work normally. Select text to copy it or to get a Comment button; turn annotation mode on to comment by clicking."}
                   onClick={() => setHtmlAnnotateModeActive((active) => !active)}
                 >
                   <HugeiconsIcon icon={Edit02Icon} strokeWidth={1.8} />
@@ -1848,6 +1983,7 @@ function ArtifactReview({
           </header>
 
           <div className="as-preview-panel__body" data-preview-kind={previewKind}>
+            <VersionFollowNotice notice={followNotice} onShow={showOfferedVersion} />
             {detailError === null ? null : (
               <div className="as-preview-error" role="alert">{detailError.message}</div>
             )}
@@ -2020,7 +2156,9 @@ function ArtifactReview({
                 details={details}
                 linkedArtifacts={session.capabilities.linkedArtifacts}
                 onCapture={captureLinkedArtifact}
+                onMove={canMoveArtifacts ? moveArtifact : null}
                 onOpenLive={openLinkedArtifact}
+                projects={projects}
                 onTagsChange={changeTags}
                 onTombstone={tombstoneArtifact}
                 version={selectedVersion}
@@ -2050,6 +2188,7 @@ function ArtifactReview({
                 onMakeCurrent={makeVersionCurrent}
                 onSelect={(versionId) => {
                   setDetailError(null);
+                  setFollowNotice(null);
                   setSelectedVersionId(versionId);
                   setSelectedPath(null);
                 }}
@@ -2131,21 +2270,52 @@ function ReviewDownloadControl({
   );
 }
 
+/**
+ * Tells the reader that the page followed a new version, or offers it.
+ * WHY: the live region stays mounted while empty, because a region added to the
+ * page together with its text is not announced by screen readers.
+ */
+function VersionFollowNotice({
+  notice,
+  onShow,
+}: {
+  readonly notice: "offer" | "switched" | null;
+  readonly onShow: () => void;
+}) {
+  return (
+    <div className="as-version-notice" data-state={notice ?? "empty"} role="status">
+      {notice === "switched" ? <span>Nouvelle version affichée</span> : null}
+      {notice === "offer" ? (
+        <>
+          <span>Une nouvelle version est disponible.</span>
+          <button className="as-button as-button--primary" onClick={onShow} type="button">
+            Afficher la nouvelle version
+          </button>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function DetailsInspector({
   canManage,
   details,
   linkedArtifacts,
   onCapture,
+  onMove,
   onOpenLive,
   onTagsChange,
   onTombstone,
+  projects,
   version,
 }: {
   readonly canManage: boolean;
   readonly details: ArtifactDetails;
   readonly linkedArtifacts: boolean;
   readonly onCapture: () => Promise<void>;
+  readonly onMove: ((projectId: string) => Promise<void>) | null;
   readonly onOpenLive: () => Promise<void>;
+  readonly projects: readonly Project[];
   readonly onTagsChange: (tags: readonly string[]) => Promise<void>;
   readonly onTombstone: () => Promise<boolean>;
   readonly version: ArtifactVersion;
@@ -2155,7 +2325,7 @@ function DetailsInspector({
     : sourceDriftDescription(details.sourceBinding.status, "captured");
   return (
     <div className="as-inspector-stack">
-      <InspectorSection count={5} title="Artifact">
+      <InspectorSection count={onMove === null ? 5 : 6} title="Artifact">
         <InspectorRow label="name" title={details.artifact.name} value={details.artifact.name} />
         <InspectorRow
           label="access"
@@ -2164,6 +2334,14 @@ function DetailsInspector({
         <InspectorRow label="created" title={formatTimestamp(details.artifact.createdAt)} value={formatTimestamp(details.artifact.createdAt)} />
         <InspectorRow label="artifact id" mono title={details.artifact.id} value={details.artifact.id} />
         <InspectorRow label="project id" mono title={details.artifact.projectId} value={details.artifact.projectId} />
+        {onMove === null ? null : (
+          <ProjectMoveControl
+            artifact={details.artifact}
+            key={details.artifact.id}
+            onMove={onMove}
+            projects={projects}
+          />
+        )}
       </InspectorSection>
       <InspectorSection count={5} title="Version">
         <InspectorRow label="number" title={String(version.version.number)} value={String(version.version.number)} />
@@ -2203,6 +2381,52 @@ function DetailsInspector({
           <TombstoneArtifactControl artifact={details.artifact} onConfirm={onTombstone} />
         </InspectorSection>
       ) : null}
+    </div>
+  );
+}
+
+function ProjectMoveControl({
+  artifact,
+  onMove,
+  projects,
+}: {
+  readonly artifact: ArtifactDetails["artifact"];
+  readonly onMove: (projectId: string) => Promise<void>;
+  readonly projects: readonly Project[];
+}) {
+  const [error, setError] = useState<Error | null>(null);
+  const [pending, setPending] = useState(false);
+  const choices = projects.filter(
+    (project) => project.archivedAt === null || project.id === artifact.projectId,
+  );
+  const change = async (projectId: string): Promise<void> => {
+    if (projectId === artifact.projectId) return;
+    setPending(true);
+    setError(null);
+    try {
+      await onMove(projectId);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught : new Error("The artifact could not be moved."));
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <div className="as-project-move">
+      <label htmlFor={`review-project-${artifact.id}`}>Project</label>
+      <select
+        disabled={pending}
+        id={`review-project-${artifact.id}`}
+        onChange={(event) => void change(event.currentTarget.value)}
+        value={artifact.projectId}
+      >
+        {choices.map((project) => (
+          <option key={project.id} value={project.id}>{project.name}</option>
+        ))}
+      </select>
+      {error === null ? null : (
+        <p className="as-project-move__error" role="alert">{errorMessage(error)}</p>
+      )}
     </div>
   );
 }

@@ -32,6 +32,7 @@ import {configureLinkCommand} from "./link-command.js";
 import {configureMcpOnboardingCommands} from "./mcp-onboarding-commands.js";
 import {configurePublishCommand} from "./publish-command.js";
 import {configureGitHistoryCommands} from "./git-history-commands.js";
+import {configureMoveCommand} from "./move-command.js";
 import {waitForProcessSignal} from "./wait-for-process-signal.js";
 import {configureOpenManagementCommand} from "./open-management-command.js";
 import {writeGitHistoryConfigurationWarnings} from
@@ -76,6 +77,9 @@ configureGitHistoryCommands(program, {
   defaultProfileDirectory: defaultUserDataDirectory,
 });
 configureLinkCommand(program, {
+  defaultProfileDirectory: defaultUserDataDirectory,
+});
+configureMoveCommand(program, {
   defaultProfileDirectory: defaultUserDataDirectory,
 });
 configureOpenManagementCommand(program, defaultUserDataDirectory);

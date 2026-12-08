@@ -13,12 +13,13 @@ artifactserver publish ./report.pdf
 artifactserver publish ./dist --public --name "Product prototype" --tag prototype
 ```
 
-Publication returns JSON with three browser links:
+Publication returns JSON with these browser links:
 
 | Link | Purpose |
 | --- | --- |
-| `links.review` | Opens the exact version full screen with comments. Share this link first. |
-| `links.artifact` | Opens the stable link that follows the current version. |
+| `links.latestReview` | Opens the artifact full screen with comments, always on the newest version. Share this link first. |
+| `links.review` | Opens the same page pinned to this exact version. |
+| `links.artifact` | The public stable link that follows the current version. It only works for public artifacts. |
 | `links.version` | Opens the immutable raw version without the Artifact Server interface. |
 
 ## Use a remote server
@@ -66,5 +67,18 @@ The publishing credential must be an owner or carry `artifact:manage:any` or
 `--share` applies only to a new artifact; it is refused together with
 `--artifact`. Shares of an existing artifact change in Share, in Settings, or
 through `/api/v1/artifacts/:id/shares`.
+
+## Move an artifact to another project
+
+```sh
+artifactserver move art_example --project prj_destination --from-project prj_source
+artifactserver move art_example --project prj_destination --expected-version ver_example
+```
+
+The artifact keeps its identifier, versions, comments, shares and links; only
+its project changes. Give `--expected-version` (the current version ID), or
+`--from-project` so the command reads it. The credential must be an owner or
+carry `artifact:manage:any`. The same action is `POST
+/api/v1/artifacts/:id/move` with `{projectId, expectedCurrentVersionId}`.
 
 Run `artifactserver --help` or `artifactserver <command> --help` for the complete command reference.

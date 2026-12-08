@@ -7,6 +7,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { withBaseHref } from "./base-href.ts";
 import {
+  bridgeMessageSchema,
+  isTypeToCommentOutsideAnnotate,
+  viewerModeFor,
+} from "./selection-policy.ts";
+import {
   hostMessageSchema,
   reviewAnchorFrom,
   reviewProtocolVersion,
@@ -76,7 +81,25 @@ export function ReviewFrame(): React.ReactNode {
   const [session, setSession] = useState<ReviewSession | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const viewerRef = useRef<ViewerHandle | null>(null);
+  const annotateModeRef = useRef(false);
   const paintedIdsRef = useRef<ReadonlySet<string>>(new Set<string>());
+
+  annotateModeRef.current = session?.annotateModeActive ?? false;
+
+  useEffect(() => {
+    // WHY: registered in the capture phase so it runs before the viewer's own message listener.
+    const dropTypeToComment = (event: MessageEvent<unknown>): void => {
+      const message = bridgeMessageSchema.safeParse(event.data);
+      if (
+        message.success
+        && isTypeToCommentOutsideAnnotate(message.data.type, annotateModeRef.current)
+      ) {
+        event.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener("message", dropTypeToComment, true);
+    return () => window.removeEventListener("message", dropTypeToComment, true);
+  }, []);
 
   const send = useCallback((message: FrameMessage): void => {
     window.parent.postMessage(message, window.location.origin);
@@ -200,7 +223,7 @@ export function ReviewFrame(): React.ReactNode {
       fullViewport
       hideControls
       inputMethod="pinpoint"
-      mode="comment"
+      mode={viewerModeFor(session.annotateModeActive)}
       onAddAnnotation={handleAdd}
       onAnnotateModeExit={session.supportsAnnotateMode
         ? () => requestAnnotateMode(false)

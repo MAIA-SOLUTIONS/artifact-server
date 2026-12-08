@@ -199,6 +199,10 @@ interface ContentAccessOperations {
   readonly resolvePublicArtifact: (
     artifactId: string,
   ) => Effect.Effect<PublishedVersion, ContentAccessFailure>;
+  /** The project that holds one artifact, for a signed-in reader redirected to Review. */
+  readonly locateArtifactProject: (
+    artifactId: string,
+  ) => Effect.Effect<string, ContentAccessFailure>;
 }
 
 /** Owns public-link and private version-scoped browser authorization. */
@@ -436,7 +440,20 @@ function makeContentAccessService(
     return current;
   });
 
+  const locateArtifactProject = Effect.fn(
+    "ContentAccessService.locateArtifactProject",
+  )(function*(artifactId: string) {
+    const current = yield* dependencies.repository.findCurrentVersion(null, artifactId);
+    if (current === null) {
+      return yield* Effect.fail(
+        new ArtifactNotFound({message: "The artifact does not exist."}),
+      );
+    }
+    return current.artifact.projectId;
+  });
+
   return ContentAccessService.of({
+    locateArtifactProject,
     authorizePreviewContent,
     authorizeVersionContent,
     exchangeContentBootstrap,

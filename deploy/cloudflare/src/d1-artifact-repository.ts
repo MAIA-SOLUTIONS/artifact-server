@@ -1483,6 +1483,7 @@ export function createD1ArtifactRepository(
     listShareCounts: () => Promise.reject(sharingUnsupported()),
     revokeContentAccess: () => Promise.reject(sharingUnsupported()),
     upsertArtifactShare: () => Promise.reject(sharingUnsupported()),
+    moveArtifact: () => Promise.reject(moveUnsupported()),
 
     createProject: async (command: CreateProject) => {
       if (command.installationId !== installationId) {
@@ -4296,6 +4297,10 @@ function pageResult<Item extends {readonly createdAt: string; readonly id: strin
         ? {createdAt: boundary.createdAt, id: boundary.id}
         : {createdAt: boundary.createdAt, id: boundary.id, rank: rankOf(boundary)},
   };
+}
+
+function moveUnsupported(): Error {
+  return new Error("Moving an artifact to another project is not available on the Cloudflare D1 deployment.");
 }
 
 function sharingUnsupported(): Error {

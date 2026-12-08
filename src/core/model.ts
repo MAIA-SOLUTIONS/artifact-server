@@ -22,6 +22,7 @@ export const artifactActionKinds = {
   commentUpdate: "comment_update",
   delete: "delete",
   link: "link",
+  move: "move",
   publish: "publish",
   relink: "relink",
   restore: "restore",

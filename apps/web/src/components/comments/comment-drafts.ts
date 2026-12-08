@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {z} from "zod";
 
-import {maximumCommentBodyCharacters} from "@/components/comments/comment-limits";
+import {maximumCommentBodyCharacters} from "./comment-limits.js";
 
 /**
  * Frontend-only comment drafts (`project/spec/comment-drafts-spec.md`).
@@ -111,6 +111,15 @@ export function clearDraft(context: DraftContext): void {
 function hasNonEmptyDraft(): boolean {
   for (const body of memory.values()) {
     if (body.trim() !== "") return true;
+  }
+  return false;
+}
+
+/** Whether this person holds a comment draft with text on any version of the artifact. */
+export function hasUnsentDraftFor(principalId: string, artifactId: string): boolean {
+  const prefix = `${draftKeyPrefix}${principalId}:${artifactId}:`;
+  for (const [key, body] of memory) {
+    if (key.startsWith(prefix) && body.trim() !== "") return true;
   }
   return false;
 }

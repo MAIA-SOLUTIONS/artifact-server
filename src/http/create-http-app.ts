@@ -146,6 +146,7 @@ import {
 import {createMcpHttpAdapter} from "../mcp/create-mcp-http-adapter.js";
 import {
   artifactBrowserUrl,
+  artifactLatestReviewUrl,
   artifactReviewUrl,
   contentBootstrapBrowserUrl,
   previewLeaseBrowserUrl,
@@ -262,6 +263,10 @@ const changeAccessSchema = z.object({
   accessSetting: accessSettingSchema,
   expectedCurrentVersionId: z.string().min(1).max(200),
 });
+const moveArtifactSchema = z.object({
+  expectedCurrentVersionId: z.string().min(1).max(200),
+  projectId: projectIdSchema,
+}).strict();
 const changeTagsSchema = z.object({
   expectedCurrentVersionId: z.string().min(1).max(200),
   tags: artifactTagsSchema,
@@ -2293,6 +2298,51 @@ export function createHttpApp(
     },
   );
 
+  app.post(
+    "/api/v1/artifacts/:artifactId/move",
+    boundedJsonBody,
+    async (context) => {
+      const body = moveArtifactSchema.parse(await context.req.json());
+      const idempotencyKey = context.req.header("idempotency-key");
+      const state = await runHttpApplicationEffect(
+        context,
+        dependencies,
+        ArtifactManagementService.use((management) =>
+          management.moveArtifact({
+            artifactId: context.req.param("artifactId"),
+            expectedCurrentVersionId: body.expectedCurrentVersionId,
+            idempotencyKey: idempotencyKey ?? null,
+            principal: context.get("principal"),
+            targetProjectId: body.projectId,
+          })
+        ),
+      );
+      const requestUrl = responseApplicationUrl(context, dependencies);
+      const response = artifactStateResponse(
+        requestUrl,
+        dependencies.contentDomain,
+        state,
+      );
+      return context.json({
+        ...response,
+        links: {
+          ...response.links,
+          latestReview: artifactLatestReviewUrl(
+            requestUrl,
+            state.artifact.projectId,
+            state.artifact.id,
+          ),
+          review: artifactReviewUrl(
+            requestUrl,
+            state.artifact.projectId,
+            state.artifact.id,
+            state.version.id,
+          ),
+        },
+      });
+    },
+  );
+
   app.delete(
     "/api/v1/artifacts/:artifactId",
     boundedJsonBody,
@@ -2626,13 +2676,40 @@ export function createHttpApp(
   });
 
   app.get("/artifacts/:artifactId", async (context) => {
-    const current = await runHttpApplicationEffect(
-      context,
-      dependencies,
-      ContentAccessService.use((contentAccess) =>
-        contentAccess.resolvePublicArtifact(context.req.param("artifactId"))
-      ),
-    );
+    const artifactId = context.req.param("artifactId");
+    let current: PublishedVersion;
+    try {
+      current = await runHttpApplicationEffect(
+        context,
+        dependencies,
+        ContentAccessService.use((contentAccess) =>
+          contentAccess.resolvePublicArtifact(artifactId)
+        ),
+      );
+    } catch (failure) {
+      // WHY: a private artifact has no public stable link; a signed-in reader is sent to Review on the newest version instead of an error body.
+      if (
+        failure instanceof Error
+        && isArtifactServerFailure(failure)
+        && failure._tag === "ContentSessionRequired"
+        && await hasApplicationSession(context, dependencies)
+      ) {
+        const projectId = await runHttpApplicationEffect(
+          context,
+          dependencies,
+          ContentAccessService.use((contentAccess) =>
+            contentAccess.locateArtifactProject(artifactId)
+          ),
+        );
+        const review = new URL(artifactLatestReviewUrl(
+          responseApplicationUrl(context, dependencies),
+          projectId,
+          artifactId,
+        ));
+        return context.redirect(`${review.pathname}${review.search}`, 302);
+      }
+      throw failure;
+    }
     const versionUrl = versionBrowserUrl(
       responseApplicationUrl(context, dependencies),
       dependencies.contentDomain,
@@ -2978,6 +3055,7 @@ interface PublishResponse {
   readonly artifact: PublishedVersion["artifact"];
   readonly links: {
     readonly artifact: string;
+    readonly latestReview: string;
     readonly review: string;
     readonly version: string;
   };
@@ -3029,6 +3107,11 @@ function publishResponse(
     artifact: published.artifact,
     links: {
       artifact: artifactUrl,
+      latestReview: artifactLatestReviewUrl(
+        requestUrl,
+        published.artifact.projectId,
+        published.artifact.id,
+      ),
       review: reviewUrl,
       version: versionUrl,
     },
@@ -3106,6 +3189,11 @@ function artifactDetailsResponse(
     current: artifactVersionResponse(requestUrl, contentDomain, details.current),
     links: {
       artifact: artifactBrowserUrl(requestUrl, details.artifact.id),
+      latestReview: artifactLatestReviewUrl(
+        requestUrl,
+        details.artifact.projectId,
+        details.artifact.id,
+      ),
       management: new URL(
         `/api/v1/artifacts/${details.artifact.id}`,
         requestUrl,
@@ -4285,6 +4373,30 @@ function redirectWithRequestQuery(
 ): Response {
   const requestUrl = new URL(context.req.url);
   return context.redirect(`${pathname}${requestUrl.search}`, 308);
+}
+
+async function hasApplicationSession(
+  context: Context<HttpEnvironment>,
+  dependencies: HttpAppDependencies,
+): Promise<boolean> {
+  const token = sessionTokenSchema.safeParse(
+    getCookie(context, applicationCookieNames(dependencies).session),
+  );
+  if (!token.success) return false;
+  try {
+    await runHttpApplicationEffect(
+      context,
+      dependencies,
+      AuthenticationService.use((authentication) =>
+        authentication.authenticateApplicationSession(
+          Redacted.make(token.data, {label: "application-session"}),
+        )
+      ),
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function redirectToReview(

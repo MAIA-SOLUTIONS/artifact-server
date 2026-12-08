@@ -696,6 +696,44 @@ const addArtifactSharesAndGuestRole = Effect.gen(function*() {
   for (const statement of statements) yield* sql.unsafe(statement);
 });
 
+const addArtifactMove = Effect.gen(function*() {
+  const sql = yield* SqlClient;
+  const statements = [
+    `ALTER TABLE actions
+      DROP CONSTRAINT actions_action_check,
+      ADD CONSTRAINT actions_action_check
+        CHECK (action IN (
+          'publish', 'restore', 'change_access', 'change_tags', 'delete',
+          'comment_create', 'comment_reply', 'comment_update',
+          'comment_resolve', 'comment_reopen', 'comment_delete', 'move'
+        ))`,
+    // Moving a page rewrites project_id on the page and on every row that
+    // points at it, so the composite foreign keys that include project_id must
+    // be checkable at commit. The auto-generated names differ across
+    // installations, so the keys are found by what they reference.
+    `DO $$
+    DECLARE fk RECORD;
+    BEGIN
+      FOR fk IN
+        SELECT conrelid::regclass AS table_name, conname
+        FROM pg_constraint
+        WHERE contype = 'f'
+          AND NOT condeferrable
+          AND confrelid IN (
+            'artifacts'::regclass, 'versions'::regclass, 'comment_threads'::regclass
+          )
+          AND array_length(conkey, 1) > 2
+      LOOP
+        EXECUTE format(
+          'ALTER TABLE %s ALTER CONSTRAINT %I DEFERRABLE INITIALLY IMMEDIATE',
+          fk.table_name, fk.conname
+        );
+      END LOOP;
+    END $$`,
+  ] as const;
+  for (const statement of statements) yield* sql.unsafe(statement);
+});
+
 const migrationLoader = Migrator.fromRecord({
   "0001_initial_shared_schema": initialSchema,
   "0002_project_scoped_artifacts": addProjectScope,
@@ -710,10 +748,11 @@ const migrationLoader = Migrator.fromRecord({
   "0011_artifact_search_name": addArtifactSearchName,
   "0012_staged_upload_grant": addStagedUploadGrant,
   "0013_artifact_shares_and_guest_role": addArtifactSharesAndGuestRole,
+  "0014_artifact_move": addArtifactMove,
 });
 
 /** Schema revision required by this Artifact Server build. */
-export const requiredPostgresSchemaVersion = 13;
+export const requiredPostgresSchemaVersion = 14;
 
 /** Migration compatibility observed without changing Postgres. */
 export interface PostgresMigrationStatus {
@@ -807,6 +846,9 @@ export const readPostgresMigrationStatus = Effect.gen(function*() {
   }, {
     migration_id: 13,
     name: "artifact_shares_and_guest_role",
+  }, {
+    migration_id: 14,
+    name: "artifact_move",
   }] as const;
   const observedRequiredHistory = rows.filter(
     (row) => row.migration_id <= requiredPostgresSchemaVersion,
