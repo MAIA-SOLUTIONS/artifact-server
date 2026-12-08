@@ -11,7 +11,11 @@ export const pageDataScript = `"use strict";
       "artifact-data.js must be loaded with a classic <script src=\\"/__artifact-data.js\\"> tag.",
     );
   }
-  const root = new URL("/__artifact-data", script.src);
+  let root = new URL("/__artifact-data", script.src);
+  // WHY: inside Review the access is a lease in the host name that expires and is never extended by the server; only the Review application, which holds the person's session, can issue a new one.
+  const framed = window.parent !== window && root.hostname.startsWith("review-");
+  const renewalAnswerMilliseconds = 10000;
+  let renewal = null;
 
   class ArtifactDataError extends Error {
     constructor(message, status, code, options) {
@@ -22,7 +26,50 @@ export const pageDataScript = `"use strict";
     }
   }
 
-  async function call(method, key, body, signal) {
+  function siblingOrigin(candidate) {
+    const next = new URL(candidate);
+    const suffix = (url) => url.host.slice(url.host.indexOf("."));
+    if (next.protocol !== root.protocol || suffix(next) !== suffix(root)) {
+      throw new Error("The new access is not on the origin family of this page.");
+    }
+    return next;
+  }
+
+  function renewLease() {
+    renewal ??= new Promise((resolve, reject) => {
+      const finish = (action) => {
+        window.removeEventListener("message", onMessage);
+        clearTimeout(deadline);
+        renewal = null;
+        action();
+      };
+      const onMessage = (event) => {
+        if (event.source !== window.parent || event.data === null || typeof event.data !== "object") return;
+        if (event.data.type === "artifact-data/lease" && typeof event.data.baseUrl === "string") {
+          finish(() => {
+            try {
+              root = new URL("/__artifact-data", siblingOrigin(event.data.baseUrl));
+              resolve();
+            } catch (cause) {
+              reject(cause);
+            }
+          });
+        } else if (event.data.type === "artifact-data/lease-failed") {
+          finish(() => reject(new Error("Review could not renew the access of this page.")));
+        }
+      };
+      // WHY: a host that does not know the protocol never answers, and no event tells the page so.
+      const deadline = setTimeout(
+        () => finish(() => reject(new Error("Review did not answer the renewal request."))),
+        renewalAnswerMilliseconds,
+      );
+      window.addEventListener("message", onMessage);
+      window.parent.postMessage({type: "artifact-data/lease-request"}, "*");
+    });
+    return renewal;
+  }
+
+  async function attempt(method, key, body, signal) {
     const url = key === undefined
       ? root
       : new URL(root.pathname + "/" + encodeURIComponent(key), root);
@@ -61,6 +108,25 @@ export const pageDataScript = `"use strict";
       );
     }
     return payload;
+  }
+
+  async function call(method, key, body, signal) {
+    try {
+      return await attempt(method, key, body, signal);
+    } catch (error) {
+      if (!(error instanceof ArtifactDataError) || error.status !== 401 || !framed) throw error;
+      try {
+        await renewLease();
+      } catch (cause) {
+        throw new ArtifactDataError(
+          "The access of this page expired and could not be renewed: " + cause.message,
+          401,
+          "SESSION_EXPIRED",
+          {cause: error},
+        );
+      }
+      return attempt(method, key, body, signal);
+    }
   }
 
   window.artifactData = Object.freeze({

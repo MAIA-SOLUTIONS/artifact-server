@@ -3,7 +3,7 @@ import path from "node:path";
 import vm from "node:vm";
 
 import {Effect, Redacted} from "effect";
-import {afterEach, beforeEach, describe, expect, test} from "vitest";
+import {afterEach, beforeEach, describe, expect, test, vi} from "vitest";
 import {z} from "zod";
 
 import type {BearerCredentialVerifier} from
@@ -736,12 +736,51 @@ interface FakeAnswer {
 }
 
 class FakeScriptElement {
-  readonly src = "https://abc.pages.example.test/index.html?x=1";
+  readonly src: string;
+
+  constructor(src = "https://abc.pages.example.test/index.html?x=1") {
+    this.src = src;
+  }
+}
+
+interface MessageSource {
+  readonly postMessage?: (message: JsonValue, target: string) => void;
+}
+
+type MessageListener = (event: {readonly data: JsonValue; readonly source: MessageSource}) => void;
+
+class WindowStub {
+  readonly parent: MessageSource | WindowStub;
+  readonly #listeners: Set<MessageListener>;
+
+  constructor(listeners: Set<MessageListener>, parent: MessageSource | undefined) {
+    this.#listeners = listeners;
+    this.parent = parent ?? this;
+  }
+
+  addEventListener(_type: string, listener: MessageListener): void {
+    this.#listeners.add(listener);
+  }
+
+  removeEventListener(_type: string, listener: MessageListener): void {
+    this.#listeners.delete(listener);
+  }
 }
 
 describe("the page script", () => {
-  function loadScript(answer: (call: FakeCall) => FakeAnswer | Error) {
+  interface LoadOptions {
+    /** Present when the page runs inside Review, whose host answers lease requests. */
+    readonly parent?: {readonly postMessage: (message: JsonValue, target: string) => void};
+    readonly src?: string;
+  }
+
+  function loadScript(
+    answer: (call: FakeCall) => FakeAnswer | Error,
+    options: LoadOptions = {},
+  ) {
     const calls: FakeCall[] = [];
+    const listeners = new Set<MessageListener>();
+    const windowStub = new WindowStub(listeners, options.parent);
     const context = vm.createContext({
       DOMException,
       Error,
@@ -750,7 +789,8 @@ describe("the page script", () => {
       Object,
       Promise,
       URL,
-      document: {currentScript: new FakeScriptElement()},
+      clearTimeout,
+      document: {currentScript: new FakeScriptElement(options.src)},
       encodeURIComponent,
       fetch: (url: URL, init: FakeInit) => {
         const call = {init, url: url.toString()};
@@ -765,11 +805,17 @@ describe("the page script", () => {
           status: result.status,
         });
       },
-      window: {},
+      setTimeout,
+      window: windowStub,
     });
     vm.runInContext(pageDataScript, context);
     return {
       calls,
+      deliver: (source: MessageSource, data: JsonValue): void => {
+        for (const listener of listeners) listener({data, source});
+      },
+      listenerCount: () => listeners.size,
+      parentWindow: windowStub.parent,
       run: (source: string): Promise<JsonValue | undefined> =>
         vm.runInContext(`(async () => (${source}))()`, context),
     };
@@ -843,6 +889,140 @@ describe("the page script", () => {
     await expect(broken.run("window.artifactData.list()")).rejects.toMatchObject({
       code: "BAD_RESPONSE",
     });
+  });
+
+  describe("inside Review", () => {
+    const reviewSrc = "https://review-aaa.pages.example.test/index.html";
+    const renewedBase = "https://review-bbb.pages.example.test/";
+    const expired = {
+      body: {error: {code: "CONTENT_NOT_PUBLIC", message: "expired"}},
+      status: 401,
+    };
+
+    function reviewPage(
+      answer: (call: FakeCall) => FakeAnswer | Error,
+      onRequest: (reply: (data: JsonValue) => void) => void,
+    ) {
+      const requests: JsonValue[] = [];
+      let page: ReturnType<typeof loadScript> | undefined;
+      const parent = {
+        postMessage: (message: JsonValue) => {
+          requests.push(message);
+          onRequest((data) => page?.deliver(parent, data));
+        },
+      };
+      page = loadScript(answer, {parent, src: reviewSrc});
+      return {page, parent, requests};
+    }
+
+    test("a page whose lease expired asks Review once, then repeats the request on the new lease", async () => {
+      expect.hasAssertions();
+      const {page, requests} = reviewPage(
+        ({url}) => url.startsWith("https://review-aaa") ? expired : {body: {entry}, status: 200},
+        (reply) => reply({baseUrl: renewedBase, type: "artifact-data/lease"}),
+      );
+      expect(scriptEntrySchema.parse(
+        await page.run("window.artifactData.set(\"a/b\", 1)"),
+      ).key).toBe("a/b");
+      expect(requests).toEqual([{type: "artifact-data/lease-request"}]);
+      expect(page.calls.map((call) => call.url)).toEqual([
+        "https://review-aaa.pages.example.test/__artifact-data/a%2Fb",
+        "https://review-bbb.pages.example.test/__artifact-data/a%2Fb",
+      ]);
+      // The renewed lease stays in use, so the next request needs no new renewal.
+      await page.run("window.artifactData.list()");
+      expect(page.calls.at(-1)?.url).toBe("https://review-bbb.pages.example.test/__artifact-data");
+      expect(requests).toHaveLength(1);
+      expect(page.listenerCount()).toBe(0);
+    });
+
+    test("simultaneous requests share one renewal", async () => {
+      expect.hasAssertions();
+      const {page, requests} = reviewPage(
+        ({url}) => url.startsWith("https://review-aaa") ? expired : {body: {entries: []}, status: 200},
+        (reply) => reply({baseUrl: renewedBase, type: "artifact-data/lease"}),
+      );
+      await Promise.all([
+        page.run("window.artifactData.list()"),
+        page.run("window.artifactData.list()"),
+        page.run("window.artifactData.list()"),
+      ]);
+      expect(requests).toHaveLength(1);
+    });
+
+    test("a refused renewal, or a lease that is refused again, ends in a clear SESSION_EXPIRED error", async () => {
+      expect.hasAssertions();
+      const refused = reviewPage(
+        () => expired,
+        (reply) => reply({type: "artifact-data/lease-failed"}),
+      );
+      await expect(refused.page.run("window.artifactData.list()")).rejects.toMatchObject({
+        code: "SESSION_EXPIRED",
+        name: "ArtifactDataError",
+        status: 401,
+      });
+      expect(refused.page.calls).toHaveLength(1);
+
+      const stillExpired = reviewPage(
+        () => expired,
+        (reply) => reply({baseUrl: renewedBase, type: "artifact-data/lease"}),
+      );
+      await expect(stillExpired.page.run("window.artifactData.list()")).rejects.toMatchObject({
+        code: "CONTENT_NOT_PUBLIC",
+        status: 401,
+      });
+      expect(stillExpired.requests).toHaveLength(1);
+      expect(stillExpired.page.calls).toHaveLength(2);
+    });
+
+    test("only the parent window and a lease on the same origin family are believed", async () => {
+      expect.hasAssertions();
+      const stranger: MessageSource = {};
+      const elsewhere = reviewPage(
+        () => expired,
+        (reply) => reply({baseUrl: "https://review-bbb.attacker.example/", type: "artifact-data/lease"}),
+      );
+      await expect(elsewhere.page.run("window.artifactData.list()")).rejects.toMatchObject({
+        code: "SESSION_EXPIRED",
+      });
+      expect(elsewhere.page.calls).toHaveLength(1);
+
+      const ignored = reviewPage(() => ({body: {entries: []}, status: 200}), () => undefined);
+      ignored.page.deliver(stranger, {baseUrl: renewedBase, type: "artifact-data/lease"});
+      await ignored.page.run("window.artifactData.list()");
+      expect(ignored.page.calls[0]?.url).toBe("https://review-aaa.pages.example.test/__artifact-data");
+    });
+
+    test("a page whose host never answers gives up with SESSION_EXPIRED", async () => {
+      expect.hasAssertions();
+      vi.useFakeTimers();
+      try {
+        const silent = reviewPage(() => expired, () => undefined);
+        const settled = silent.page.run("window.artifactData.list()").then(
+          () => "resolved",
+          (error: Error) => error,
+        );
+        await vi.advanceTimersByTimeAsync(10_001);
+        expect(await settled).toMatchObject({code: "SESSION_EXPIRED"});
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  test("outside Review there is nobody to renew: a 401 is reported as it is", async () => {
+    expect.hasAssertions();
+    const requests: JsonValue[] = [];
+    const direct = loadScript(
+      () => ({body: {error: {code: "CONTENT_NOT_PUBLIC", message: "expired"}}, status: 401}),
+      {parent: {postMessage: (message) => void requests.push(message)}},
+    );
+    await expect(direct.run("window.artifactData.list()")).rejects.toMatchObject({
+      code: "CONTENT_NOT_PUBLIC",
+      status: 401,
+    });
+    expect(requests).toEqual([]);
+    expect(direct.calls).toHaveLength(1);
   });
 
   test("it refuses to load outside a classic script tag instead of guessing an origin", () => {

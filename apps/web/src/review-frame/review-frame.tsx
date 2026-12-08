@@ -11,6 +11,7 @@ import {
   isTypeToCommentOutsideAnnotate,
   viewerModeFor,
 } from "./selection-policy.ts";
+import {pageLeaseReplyFor, pageLeaseRequestSchema} from "./lease-relay.ts";
 import {
   hostMessageSchema,
   reviewAnchorFrom,
@@ -83,6 +84,7 @@ export function ReviewFrame(): React.ReactNode {
   const viewerRef = useRef<ViewerHandle | null>(null);
   const annotateModeRef = useRef(false);
   const paintedIdsRef = useRef<ReadonlySet<string>>(new Set<string>());
+  const leaseAskerRef = useRef<Window | null>(null);
 
   annotateModeRef.current = session?.annotateModeActive ?? false;
 
@@ -106,6 +108,20 @@ export function ReviewFrame(): React.ReactNode {
   }, []);
 
   useEffect(() => {
+    // WHY: the page's access to its saved data is a lease the host issued, and only the host holds the session that can issue another, so the frame only relays the page's request.
+    const relayLeaseRequest = (event: MessageEvent<unknown>): void => {
+      const viewerWindow = document.querySelector("iframe")?.contentWindow;
+      if (viewerWindow === null || viewerWindow === undefined) return;
+      if (event.source !== viewerWindow) return;
+      if (!pageLeaseRequestSchema.safeParse(event.data).success) return;
+      leaseAskerRef.current = viewerWindow;
+      send({type: "as-review-lease-request", v: reviewProtocolVersion});
+    };
+    window.addEventListener("message", relayLeaseRequest);
+    return () => window.removeEventListener("message", relayLeaseRequest);
+  }, [send]);
+
+  useEffect(() => {
     // Framed by the application shell or nothing: a top-level review frame has
     // no host to authenticate against, so it never listens and never speaks.
     const framed = window.parent !== window;
@@ -125,6 +141,12 @@ export function ReviewFrame(): React.ReactNode {
       }
       if (message.type === "as-review-theme") {
         applyTheme(message);
+        return;
+      }
+      if (message.type === "as-review-lease" || message.type === "as-review-lease-failed") {
+        // WHY: the sandboxed page has an opaque origin, which only the "*" target can address; the window is the one that asked.
+        leaseAskerRef.current?.postMessage(pageLeaseReplyFor(message), "*");
+        leaseAskerRef.current = null;
         return;
       }
       if (message.type === "as-review-annotations") {

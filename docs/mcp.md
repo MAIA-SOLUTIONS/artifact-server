@@ -189,9 +189,14 @@ Rules the page code can rely on:
 - **Same origin only.** Cookie requests must come from the page itself
   (`Sec-Fetch-Site: same-origin`, `Origin` equal to the page host, `Content-Type:
   application/json` for writes); another page of the same domain is refused (403).
-- **Session length.** A content session lasts 15 minutes. After that a request
-  answers 401 until the person opens the page again from Artifact Server; save at
-  each change so nothing is waiting to be saved.
+- **Session length.** The access of a page lasts 15 minutes from the moment it is
+  issued and the server never extends it by use. Inside Review, when a request
+  answers 401 the script asks the open Review tab, which holds the person's
+  session, for a new lease and repeats the request once, so a page that stays open
+  keeps working; a closed page cannot ask and loses its access. If Review does not
+  renew, the call rejects with `ArtifactDataError` code `SESSION_EXPIRED`. A page
+  opened straight on its host (raw link) has no tab to ask: after 15 minutes it
+  answers 401 until the person opens it again from Artifact Server.
 - **Limits.** A key has 1 to 128 characters (letters, digits, and `_ . : @ ~ -`,
   starting with a letter, a digit, or `_`), a value is at most 262144 bytes of JSON, a page
   holds at most 500 keys; past a limit the answer is 413
