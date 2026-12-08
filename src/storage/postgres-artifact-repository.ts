@@ -606,6 +606,20 @@ export class PostgresArtifactRepository implements
     return project;
   }
 
+  async findArtifactProjectId(artifactId: string): Promise<string | null> {
+    const installationId = this.#installationId;
+    return this.#database.run(Effect.gen(function*() {
+      const sql = yield* SqlClient;
+      const rows = yield* sql.unsafe<object>(
+        `SELECT project_id AS "projectId" FROM artifacts
+         WHERE installation_id = $1 AND id = $2`,
+        [installationId, artifactId],
+      );
+      return z.object({projectId: z.string()}).nullable().parse(rows[0] ?? null)
+        ?.projectId ?? null;
+    }));
+  }
+
   async findProject(projectId: string): Promise<ProjectRecord | null> {
     return this.#database.run(this.#readProjectOrNull(projectId));
   }

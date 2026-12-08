@@ -243,15 +243,14 @@ function makeContentAccessService(
   const resolveAuthorizedTarget = Effect.fn(
     "ContentAccessService.resolveAuthorizedTarget",
   )(function*(command: IssueContentBootstrapCommand) {
-    const project = command.projectId === null
-      ? yield* projects.resolveActiveProject({
+    // WHY: an artifact identifier is global, so it names its own project when none is given.
+    const project = yield* projects.getProject({
+      principal: command.principal,
+      projectId: command.projectId ?? (yield* projects.locateArtifactProject({
+        artifactId: command.artifactId,
         principal: command.principal,
-        projectId: null,
-      })
-      : yield* projects.getProject({
-        principal: command.principal,
-        projectId: command.projectId,
-      });
+      })),
+    });
     const current = yield* dependencies.repository.findCurrentVersion(
       project.id,
       command.artifactId,

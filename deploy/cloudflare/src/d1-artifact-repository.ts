@@ -1508,6 +1508,12 @@ export function createD1ArtifactRepository(
       }
       return readProject(command.id);
     },
+    findArtifactProjectId: async (artifactId: string) => {
+      const row = await database.prepare(
+        "SELECT project_id AS projectId FROM artifacts WHERE installation_id = ? AND id = ?",
+      ).bind(installationId, artifactId).first<{projectId: string}>();
+      return row === null ? null : row.projectId;
+    },
     findProject: readProjectOrNull,
     listProjects: async () => {
       const result = await database.prepare(`

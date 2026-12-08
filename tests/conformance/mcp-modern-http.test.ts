@@ -940,6 +940,38 @@ describe("modern MCP HTTP", () => {
     });
     expect(stale.isError).toBe(true);
     expect(stale.content[0]?.text).toContain("ARTIFACT_MUTATION_CONFLICT");
+
+    // Two active projects now exist: an artifact identifier alone must still be enough.
+    const bare = {artifactId: committed.artifact.id};
+    const got = z.object({artifact: z.object({projectId: z.string()}).loose()}).parse(
+      (await callTool(server, installation.apiToken, {arguments: bare, name: "artifact_get"}))
+        .structuredContent,
+    );
+    expect(got.artifact.projectId).toBe(created.project.id);
+    const listedComments = await callTool(server, installation.apiToken, {
+      arguments: bare,
+      name: "comment_list",
+    });
+    expect(listedComments.isError).not.toBe(true);
+    expect(listedComments.structuredContent).toMatchObject({items: []});
+    const versionsList = await callTool(server, installation.apiToken, {
+      arguments: bare,
+      name: "artifact_version_list",
+    });
+    expect(versionsList.isError).not.toBe(true);
+
+    const unknown = await callTool(server, installation.apiToken, {
+      arguments: {artifactId: "art_missing"},
+      name: "artifact_get",
+    });
+    expect(unknown.isError).toBe(true);
+    expect(unknown.content[0]?.text).toContain("ARTIFACT_NOT_FOUND");
+    const wrongProject = await callTool(server, installation.apiToken, {
+      arguments: {...bare, projectId: committed.artifact.projectId},
+      name: "artifact_get",
+    });
+    expect(wrongProject.isError).toBe(true);
+    expect(wrongProject.content[0]?.text).toContain("ARTIFACT_NOT_FOUND");
   });
 
   test("external credentials use the same installation and capability policy as HTTP", async () => {

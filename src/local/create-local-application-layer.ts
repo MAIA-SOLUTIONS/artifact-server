@@ -419,6 +419,10 @@ export function createApplicationLayer(
           ? cause
           : repositoryFailure("createProject", cause),
       }),
+      findArtifactProjectId: (artifactId) => Effect.tryPromise({
+        try: () => adapters.repository.findArtifactProjectId(artifactId),
+        catch: (cause) => repositoryFailure("findArtifactProjectId", cause),
+      }),
       findProject: (projectId) => Effect.tryPromise({
         try: () => adapters.repository.findProject(projectId),
         catch: (cause) => repositoryFailure("findProject", cause),

@@ -151,9 +151,13 @@ page dont l'identifiant figure dans `artifact_move_grants`, table remplie puis v
 étrangères composites qui contiennent `project_id` ; le déplacement les vérifie au commit. D1 (Cloudflare) refuse
 explicitement, comme pour le partage.
 
-Limites : le projet d'une page reste le choix du client pour les lectures (`projectId`), donc un appel `artifact_get` sans
-`projectId` demande de choisir dès qu'il y a plusieurs projets actifs. Les commentaires d'un envoi déjà livré gardent leur
-ligne d'envoi dans l'ancien projet.
+Identifiant de page sans `projectId` : l'identifiant d'une page est global, donc toute requête HTTP ou tout outil MCP qui porte un
+`artifactId` retrouve le projet de la page (`locateArtifactProject`, `src/application/project-management.ts`) : lecture, versions,
+commentaires, partages, sessions de contenu, comparaison, changement de visibilité ou d'étiquettes, restauration, suppression,
+fichiers liés. Les contrôles de droits sont ceux d'avant ; une page absente et une page que l'appelant ne peut pas voir
+répondent la même 404, et un `projectId` fourni qui n'est pas celui de la page reste une 404. Lister les pages, préparer un
+envoi et créer une page exigent toujours un projet dès qu'il y en a plusieurs actifs, ainsi que l'historique Git. Les
+commentaires d'un envoi déjà livré gardent leur ligne d'envoi dans l'ancien projet.
 
 ### Sélection de texte dans la page de lecture
 

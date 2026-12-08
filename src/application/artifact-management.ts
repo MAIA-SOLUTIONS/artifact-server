@@ -306,10 +306,20 @@ function makeArtifactManagementService(
 ): ArtifactManagementOperations {
   const resolveProjectForRead = Effect.fn(
     "ArtifactManagementService.resolveProjectForRead",
-  )(function*(principal: Principal, projectId: string | null) {
-    return projectId === null
-      ? yield* projects.resolveActiveProject({principal, projectId})
-      : yield* projects.getProject({principal, projectId});
+  )(function*(
+    principal: Principal,
+    projectId: string | null,
+    artifactId: string | null,
+  ) {
+    if (projectId !== null) return yield* projects.getProject({principal, projectId});
+    // WHY: an artifact identifier is global, so it names its own project when none is given.
+    if (artifactId === null) {
+      return yield* projects.resolveActiveProject({principal, projectId});
+    }
+    return yield* projects.getProject({
+      principal,
+      projectId: yield* projects.locateArtifactProject({artifactId, principal}),
+    });
   });
 
   const requireArtifact = Effect.fn("ArtifactManagementService.requireArtifact")(
@@ -372,6 +382,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       const artifact = yield* requireArtifact(project.id, command.artifactId);
       yield* authorization.requireArtifactRead(command.principal);
@@ -394,6 +405,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       // The artifact and version reads are independent, so they run in one
       // round of concurrent queries; existence and authorization checks keep
@@ -432,6 +444,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       // The artifact read and the version listing are independent, so they
       // run concurrently; existence and authorization checks keep their
@@ -468,6 +481,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        null,
       );
       return yield* dependencies.repository.listArtifacts({
         comments,
@@ -489,6 +503,7 @@ function makeArtifactManagementService(
     const project = yield* resolveProjectForRead(
       command.principal,
       command.projectId,
+      command.artifactId,
     );
     const artifact = yield* requireArtifactForAdministration(
       project.id,
@@ -508,6 +523,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       const artifact = yield* requireArtifact(project.id, command.artifactId);
       yield* authorization.requireArtifactManagement(command.principal);
@@ -540,6 +556,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       const artifact = yield* requireArtifact(project.id, command.artifactId);
       yield* authorization.requireArtifactManagement(command.principal);
@@ -571,6 +588,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       const artifact = yield* requireArtifact(project.id, command.artifactId);
       yield* authorization.requireArtifactManagement(command.principal);
@@ -627,6 +645,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       const artifact = yield* requireArtifactForAdministration(
         project.id,

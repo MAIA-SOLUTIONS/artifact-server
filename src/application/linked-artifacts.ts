@@ -417,10 +417,20 @@ function makeLinkedArtifactService(
     });
 
   const resolveProject = Effect.fn("LinkedArtifactService.resolveProject")(
-    function*(principal: Principal, projectId: string | null) {
-      return projectId === null
-        ? yield* projects.resolveActiveProject({principal, projectId})
-        : yield* projects.getProject({principal, projectId});
+    function*(
+      principal: Principal,
+      projectId: string | null,
+      artifactId: string | null,
+    ) {
+      if (projectId !== null) return yield* projects.getProject({principal, projectId});
+      // WHY: an artifact identifier is global, so it names its own project when none is given.
+      if (artifactId === null) {
+        return yield* projects.resolveActiveProject({principal, projectId});
+      }
+      return yield* projects.getProject({
+        principal,
+        projectId: yield* projects.locateArtifactProject({artifactId, principal}),
+      });
     },
   );
 
@@ -515,6 +525,7 @@ function makeLinkedArtifactService(
       const project = yield* resolveProject(
         command.principal,
         command.projectId,
+        null,
       );
       const idempotencyKey = yield* parseIdempotencyKey(command.idempotencyKey);
       const canonical = yield* runLadder(command.path);
@@ -704,6 +715,7 @@ function makeLinkedArtifactService(
       const project = yield* resolveProject(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       const binding = yield* requireBinding(project.id, command.artifactId);
       const observation = yield* runEngine(() =>
@@ -776,6 +788,7 @@ function makeLinkedArtifactService(
       const project = yield* resolveProject(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       yield* requireBinding(project.id, command.artifactId);
       const idempotencyKey = yield* parseIdempotencyKey(command.idempotencyKey);
@@ -841,6 +854,7 @@ function makeLinkedArtifactService(
       const project = yield* resolveProject(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       const binding = yield* dependencies.bindings.findSourceBinding(
         project.id,
@@ -870,6 +884,7 @@ function makeLinkedArtifactService(
     const project = yield* resolveProject(
       command.principal,
       command.projectId,
+      command.artifactId,
     );
     const current = yield* dependencies.publication.findCurrentVersion(
       project.id,

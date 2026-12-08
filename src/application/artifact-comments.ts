@@ -310,18 +310,42 @@ function makeArtifactCommentService(
   linked: LinkedArtifactService["Service"],
   access: ArtifactAccessOperations,
 ): ArtifactCommentOperations {
+  // WHY: an artifact identifier is global, so it names its own project when none is given.
+  const projectIdFor = Effect.fn("ArtifactCommentService.projectIdFor")(
+    function*(
+      principal: Principal,
+      projectId: string | null,
+      artifactId: string | null,
+    ) {
+      if (projectId !== null || artifactId === null) return projectId;
+      return yield* projects.locateArtifactProject({artifactId, principal});
+    },
+  );
+
   const resolveProjectForRead = Effect.fn(
     "ArtifactCommentService.resolveProjectForRead",
-  )(function*(principal: Principal, projectId: string | null) {
-    return projectId === null
-      ? yield* projects.resolveActiveProject({principal, projectId})
-      : yield* projects.getProject({principal, projectId});
+  )(function*(
+    principal: Principal,
+    projectId: string | null,
+    artifactId: string | null,
+  ) {
+    const resolved = yield* projectIdFor(principal, projectId, artifactId);
+    return resolved === null
+      ? yield* projects.resolveActiveProject({principal, projectId: resolved})
+      : yield* projects.getProject({principal, projectId: resolved});
   });
 
   const resolveProjectForWrite = Effect.fn(
     "ArtifactCommentService.resolveProjectForWrite",
-  )(function*(principal: Principal, projectId: string | null) {
-    return yield* projects.resolveActiveProject({principal, projectId});
+  )(function*(
+    principal: Principal,
+    projectId: string | null,
+    artifactId: string | null,
+  ) {
+    return yield* projects.resolveActiveProject({
+      principal,
+      projectId: yield* projectIdFor(principal, projectId, artifactId),
+    });
   });
 
   const requireArtifact = Effect.fn("ArtifactCommentService.requireArtifact")(
@@ -535,6 +559,7 @@ function makeArtifactCommentService(
       const project = yield* resolveProjectForWrite(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       yield* authorization.requireCommentWrite(command.principal);
       const artifact = yield* requireArtifact(command.principal, project.id, command.artifactId, "comment");
@@ -588,6 +613,7 @@ function makeArtifactCommentService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       yield* authorization.requireCommentRead(command.principal);
       const artifact = yield* requireArtifact(command.principal, project.id, command.artifactId, "read");
@@ -611,6 +637,7 @@ function makeArtifactCommentService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       yield* authorization.requireCommentRead(command.principal);
       const artifact = yield* requireArtifact(command.principal, project.id, command.artifactId, "read");
@@ -629,6 +656,7 @@ function makeArtifactCommentService(
       const project = yield* resolveProjectForWrite(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       yield* authorization.requireCommentWrite(command.principal);
       const artifact = yield* requireArtifact(command.principal, project.id, command.artifactId, "comment");
@@ -676,6 +704,7 @@ function makeArtifactCommentService(
       const project = yield* resolveProjectForWrite(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       yield* requireCommentDeletionAuthority(command.principal);
       const artifact = yield* requireArtifact(command.principal, project.id, command.artifactId, "comment");
@@ -702,6 +731,7 @@ function makeArtifactCommentService(
       const project = yield* resolveProjectForWrite(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       // Bulk clear shares the dispatch-send rule: a direct human member, or
       // the artifact-management capability (spec §2).
@@ -728,6 +758,7 @@ function makeArtifactCommentService(
       const project = yield* resolveProjectForWrite(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       yield* authorization.requireCommentWrite(command.principal);
       const artifact = yield* requireArtifact(command.principal, project.id, command.artifactId, "comment");
@@ -757,6 +788,7 @@ function makeArtifactCommentService(
       const project = yield* resolveProjectForWrite(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       yield* authorization.requireCommentWrite(command.principal);
       const artifact = yield* requireArtifact(command.principal, project.id, command.artifactId, "comment");
@@ -787,6 +819,7 @@ function makeArtifactCommentService(
       const project = yield* resolveProjectForWrite(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       yield* requireCommentDeletionAuthority(command.principal);
       const artifact = yield* requireArtifact(command.principal, project.id, command.artifactId, "comment");

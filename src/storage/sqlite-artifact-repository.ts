@@ -620,6 +620,16 @@ export class SqliteArtifactRepository implements
     });
   }
 
+  findArtifactProjectId(artifactId: string): Promise<string | null> {
+    return Promise.resolve().then(() =>
+      z.object({projectId: z.string()}).nullable().parse(
+        this.#database
+          .prepare("SELECT project_id AS projectId FROM artifacts WHERE id = ?")
+          .get(artifactId) ?? null,
+      )?.projectId ?? null
+    );
+  }
+
   findProject(projectId: string): Promise<ProjectRecord | null> {
     return Promise.resolve().then(() => this.#readProjectOrNull(projectId));
   }

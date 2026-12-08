@@ -662,6 +662,8 @@ export interface SetProjectArchive {
 /** Persistent project operations required by the project application service. */
 export interface ProjectRepository {
   createProject(command: CreateProject): Promise<ProjectRecord>;
+  /** The project of one artifact, deleted or not, found from its global identifier. */
+  findArtifactProjectId(artifactId: string): Promise<string | null>;
   findProject(projectId: string): Promise<ProjectRecord | null>;
   listProjects(): Promise<readonly ProjectRecord[]>;
   renameProject(command: RenameProject): Promise<ProjectRecord>;
