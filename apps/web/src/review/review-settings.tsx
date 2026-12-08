@@ -3,6 +3,7 @@ import {HugeiconsIcon} from "@hugeicons/react";
 
 import {api, type Project, type Session} from "@/api/client";
 import {StatePanel} from "@/components/product";
+import {useDocumentTitle} from "@/lib/document-title";
 import {Button, ButtonLink} from "@/components/ui/button";
 import {ArtifactMark} from "./artifact-mark.tsx";
 import {parseSettingsRoute, type SettingsRoute} from "./review-routes.ts";
@@ -38,6 +39,7 @@ export function ReviewSettings({
   const administrator = directHuman
     && principal.membershipRole === "administrator";
   const reviewHref = readReturnToReview();
+  useDocumentTitle(settingsSectionTitle(route, projects));
 
   return (
     <div className="as-settings">
@@ -109,6 +111,31 @@ export function ReviewSettings({
       </div>
     </div>
   );
+}
+
+function settingsSectionTitle(
+  route: SettingsRoute,
+  projects: readonly Project[],
+): string {
+  switch (route.kind) {
+    case "projects":
+      return "Projects";
+    case "project":
+      return projects.find((project) => project.id === route.projectId)?.name ?? "Projects";
+    case "mcp":
+      return "MCP";
+    case "webmcp":
+      return "WebMCP";
+    case "members":
+      return "People";
+    case "apiKeys":
+      return "API keys";
+    case "publicLinks":
+      return "Public links";
+    case "notFound":
+    default:
+      return "Page not found";
+  }
 }
 
 function SettingsContent({

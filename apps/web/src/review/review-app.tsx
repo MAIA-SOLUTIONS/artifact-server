@@ -40,6 +40,7 @@ import {Popover} from "@base-ui/react/popover";
 import {motion} from "motion/react";
 
 import {setDraftPrincipal, writeDraft} from "@/components/comments/comment-drafts";
+import {useDocumentTitle} from "@/lib/document-title";
 import {useCommentPoll} from "@/components/comments/comment-poll";
 import {
   api,
@@ -465,6 +466,7 @@ export function ReviewApp() {
           </a>
         )}
         description="This installation requires an authenticated browser session."
+        tabTitle="Sign in"
         title="Sign in required"
       />
     );
@@ -702,6 +704,12 @@ function ArtifactReview({
     ({artifact}) => artifact.id === selectedArtifactId,
   );
   const selectedItem = selectedIndex < 0 ? null : catalogItems[selectedIndex] ?? null;
+  // WHY: `details` can still describe the previous artifact while the next one loads.
+  useDocumentTitle(
+    (details?.artifact.id === selectedArtifactId ? details?.artifact.name : null)
+      ?? selectedItem?.artifact.name
+      ?? null,
+  );
   const loadArtifacts = useCallback(async (
     cursor: string | null,
     replace: boolean,
@@ -2745,12 +2753,15 @@ function InlineState({
 function ReviewGate({
   action,
   description,
+  tabTitle = null,
   title,
 }: {
   readonly action?: React.ReactNode;
   readonly description: string;
+  readonly tabTitle?: string | null;
   readonly title: string;
 }) {
+  useDocumentTitle(tabTitle);
   return (
     <main className="as-gate">
       <section>
