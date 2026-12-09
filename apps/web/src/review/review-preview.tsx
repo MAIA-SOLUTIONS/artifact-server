@@ -14,11 +14,13 @@ import {
   type ReviewAnchor,
   type ReviewAnnotation,
 } from "@/review-frame/protocol";
+import {outboundLinkProtocols} from "@/review-frame/outbound-links";
 
 interface PreviewDocument {
   readonly baseHref: string;
   readonly entryPath: string;
   readonly html: string;
+  readonly versionBaseUrl: string;
 }
 
 interface PreviewEntry {
@@ -40,6 +42,7 @@ export function ReviewPreview({
   artifactId,
   artifactName,
   isLight,
+  onOpenPath,
   onOpenRawArtifact,
   onAnnotateModeChange,
   onSelectAnnotation,
@@ -57,6 +60,7 @@ export function ReviewPreview({
   readonly artifactId: string;
   readonly artifactName: string;
   readonly isLight: boolean;
+  readonly onOpenPath: (path: string) => void;
   readonly onOpenRawArtifact: () => void;
   readonly onAnnotateModeChange: (active: boolean) => void;
   readonly onSelectAnnotation: (threadId: string | null) => void;
@@ -117,6 +121,7 @@ export function ReviewPreview({
         isLight={isLight}
         key={identity}
         onAnnotateModeChange={onAnnotateModeChange}
+        onOpenPath={onOpenPath}
         onSelectAnnotation={onSelectAnnotation}
         onSubmitAnnotation={onSubmitAnnotation}
         onUnanchoredChange={onUnanchoredChange}
@@ -193,6 +198,7 @@ function HtmlPreview({
   entry,
   isLight,
   onAnnotateModeChange,
+  onOpenPath,
   onSelectAnnotation,
   onSubmitAnnotation,
   onUnanchoredChange,
@@ -208,6 +214,7 @@ function HtmlPreview({
   readonly entry: PreviewEntry;
   readonly isLight: boolean;
   readonly onAnnotateModeChange: (active: boolean) => void;
+  readonly onOpenPath: (path: string) => void;
   readonly onSelectAnnotation: (threadId: string | null) => void;
   readonly onSubmitAnnotation: (
     body: string,
@@ -258,6 +265,7 @@ function HtmlPreview({
             baseHref: documentBaseUrl(resolvedBase, entry.path),
             entryPath: entry.path,
             html,
+            versionBaseUrl: resolvedBase,
           });
         }
       } catch (cause) {
@@ -312,6 +320,20 @@ function HtmlPreview({
         })();
         return;
       }
+      if (message.type === "as-review-open-link") {
+        const url = new URL(message.url);
+        const path = previewDocument === null
+          ? null
+          : artifactPathOf(url, previewDocument.versionBaseUrl);
+        if (path !== null) {
+          onOpenPath(path === "" ? version.manifest.entryPath : path);
+          return;
+        }
+        if (outboundLinkProtocols.has(url.protocol)) {
+          window.open(url.href, "_blank", "noopener,noreferrer");
+        }
+        return;
+      }
       void (async () => {
         const saved = await onSubmitAnnotation(message.body, message.anchor, entry.path);
         if (!saved) {
@@ -330,11 +352,14 @@ function HtmlPreview({
     artifactId,
     entry.path,
     onAnnotateModeChange,
+    onOpenPath,
     onSelectAnnotation,
     onSubmitAnnotation,
     onUnanchoredChange,
     postToFrame,
+    previewDocument,
     projectId,
+    version.manifest.entryPath,
     version.version.id,
   ]);
 
@@ -423,6 +448,22 @@ function HtmlPreview({
       title={`${version.version.artifactId} version ${version.version.number}`}
     />
   );
+}
+
+/**
+ * The manifest path a link names when it points inside this version's content
+ * root, or null for any other address.
+ */
+function artifactPathOf(url: URL, versionBaseUrl: string): string | null {
+  const root = new URL(versionBaseUrl);
+  if (url.origin !== root.origin || !url.pathname.startsWith(root.pathname)) return null;
+  const encoded = url.pathname.slice(root.pathname.length);
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    // WHY: a malformed escape names no manifest entry; keeping it raw lets Review show "File not found" for it.
+    return encoded;
+  }
 }
 
 function documentBaseUrl(versionBaseUrl: string, entryPath: string): string {

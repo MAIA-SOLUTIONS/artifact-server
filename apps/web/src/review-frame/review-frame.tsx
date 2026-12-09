@@ -6,10 +6,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { withBaseHref } from "./base-href.ts";
-import {
-  outboundLinkMessageSchema,
-  outboundLinkProtocols,
-} from "./outbound-links.ts";
+import { outboundLinkMessageSchema } from "./outbound-links.ts";
 import {
   bridgeMessageSchema,
   isTypeToCommentOutsideAnnotate,
@@ -186,15 +183,13 @@ export function ReviewFrame(): React.ReactNode {
       if (!fromViewer) return;
       const parsed = outboundLinkMessageSchema.safeParse(event.data);
       if (!parsed.success) return;
-      const url = new URL(parsed.data.url);
-      if (!outboundLinkProtocols.has(url.protocol)) return;
-      window.open(url.href, "_blank", "noopener,noreferrer");
+      send({type: "as-review-open-link", url: parsed.data.url, v: reviewProtocolVersion});
     };
     window.addEventListener("message", onOutboundLink);
     return () => {
       window.removeEventListener("message", onOutboundLink);
     };
-  }, []);
+  }, [send]);
 
   // The viewer paints marks for its initial prop set when the bridge reports
   // ready; every later arrival or removal is reconciled by id so a replaced

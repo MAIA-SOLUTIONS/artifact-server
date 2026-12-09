@@ -23,13 +23,14 @@ ces PR avec d'autres numéros, il faudra réaligner.
 
 ## Changements propres à Maia
 
-- **Liens vers une autre page ouverts dans un nouvel onglet.** Dans la revue, un lien qui ne pointe pas vers une
-  ancre (site externe, autre artefact, `target="_blank"`) faisait naviguer le cadre sandboxé, ce que la CSP du cadre
-  de revue (sans `frame-src`) refuse : Chrome affichait « This content is blocked ». Un script injecté dans le
-  document (`apps/web/src/review-frame/outbound-links.ts`, posé par `base-href.ts` après celui des ancres) retient
-  le clic et l'envoie au cadre de revue, qui ouvre l'adresse dans un nouvel onglet (`review-frame.tsx`) ; seuls les
-  messages venus du cadre du document et les adresses `http`, `https` et `mailto` sont acceptés. Les cadres
-  (`<iframe>`) intégrés dans une page restent bloqués.
+- **Liens d'une page dans la revue.** Un lien qui ne pointe pas vers une ancre faisait naviguer le cadre sandboxé,
+  ce que la CSP du cadre de revue (sans `frame-src`) refuse : Chrome affichait « This content is blocked ». Un script
+  injecté dans le document (`apps/web/src/review-frame/outbound-links.ts`, posé par `base-href.ts` après celui des
+  ancres) retient le clic ; le cadre de revue le transmet à l'application (message `as-review-open-link`).
+  L'application (`apps/web/src/review/review-preview.tsx`) affiche dans la revue un fichier du même artefact
+  (adresse `…&path=<fichier>`, bouton Retour compris ; « File not found » s'il manque à la version) et ouvre toute
+  autre adresse `http`, `https` ou `mailto` dans un nouvel onglet. Le fragment d'un lien vers un autre fichier
+  (`autre.html#section`) n'est pas suivi. Les cadres (`<iframe>`) intégrés dans une page restent bloqués.
 - **Ouverture en mode Interact.** Une page HTML s'ouvre en lecture (Interact), pas en Annotate
   (`apps/web/src/review/review-app.tsx`, `apps/web/src/review-frame/review-frame.tsx`). Le choix fait ensuite
   est gardé dans le navigateur (clé `artifact-review-html-mode`, `annotate` ou `interact`, absente tant que

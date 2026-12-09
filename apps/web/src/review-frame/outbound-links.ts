@@ -19,8 +19,9 @@ export const outboundLinkProtocols: ReadonlySet<string> = new Set([
  * WHY: a link to another document would navigate the sandboxed frame itself,
  * which the review frame's CSP (no `frame-src`) refuses, leaving Chrome's
  * "This content is blocked" page; the sandbox also lacks `allow-popups`, so
- * `target="_blank"` links do nothing. The click is handed to the review frame,
- * which still holds the user activation and opens the link in a new tab.
+ * `target="_blank"` links do nothing. The click is handed up to Review, which
+ * shows a file of the same artifact in place and opens any other address in a
+ * new tab while the click's user activation still holds.
  *
  * This function is serialized into an inline script and must be self-contained.
  */

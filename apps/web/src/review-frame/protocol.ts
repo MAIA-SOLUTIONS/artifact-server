@@ -145,6 +145,11 @@ export const frameMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("as-review-lease-request"),
     v: versionSchema,
   }),
+  z.object({
+    type: z.literal("as-review-open-link"),
+    url: z.string().url(),
+    v: versionSchema,
+  }),
 ]);
 
 export type FrameMessage = z.infer<typeof frameMessageSchema>;

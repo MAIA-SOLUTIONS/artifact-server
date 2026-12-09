@@ -2003,6 +2003,7 @@ function ArtifactReview({
                 artifactId={selectedArtifactId}
                 artifactName={details?.artifact.name ?? selectedItem?.artifact.name ?? "Artifact"}
                 isLight={theme === "dawn"}
+                onOpenPath={selectManifestPath}
                 onOpenRawArtifact={() => void openRawArtifact()}
                 onAnnotateModeChange={setHtmlAnnotateModeActive}
                 onSelectAnnotation={(threadId) => {
