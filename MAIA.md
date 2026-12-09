@@ -12,6 +12,7 @@ l'amont et pourquoi. Déploiement chez Maia : VPS-8, `artefacts.maia-ia.com`.
 | n° 91 | Admission automatique à la connexion OIDC (`ARTIFACT_SERVER_OIDC_AUTO_ADMIT`, `ARTIFACT_SERVER_OIDC_ALLOWED_EMAIL_DOMAINS`) | Les collègues connectés par l'OIDC de Maia n'ont plus besoin d'être admis à la main |
 | n° 93 | Jeton d'envoi : un client MCP envoie les fichiers sans connaître la clé | Les bots passent par la passerelle Obot, qui garde la clé |
 | n° 82 | Mémorisation du mode Interact / Annotate | Confort de lecture |
+| n° 81 | Liens d'ancre (`#section`) dans la revue : défilement dans le document | Un sommaire cliqué affichait « This content is blocked » à la place de la page |
 
 Pas reprise : la n° 88 (propriétaire par page et accès `restricted`). Le partage par personne est conçu à part, voir « Partage par personne » plus bas ; la n° 88 a seulement servi à repérer où poser les contrôles d'accès.
 
@@ -22,6 +23,13 @@ ces PR avec d'autres numéros, il faudra réaligner.
 
 ## Changements propres à Maia
 
+- **Liens vers une autre page ouverts dans un nouvel onglet.** Dans la revue, un lien qui ne pointe pas vers une
+  ancre (site externe, autre artefact, `target="_blank"`) faisait naviguer le cadre sandboxé, ce que la CSP du cadre
+  de revue (sans `frame-src`) refuse : Chrome affichait « This content is blocked ». Un script injecté dans le
+  document (`apps/web/src/review-frame/outbound-links.ts`, posé par `base-href.ts` après celui des ancres) retient
+  le clic et l'envoie au cadre de revue, qui ouvre l'adresse dans un nouvel onglet (`review-frame.tsx`) ; seuls les
+  messages venus du cadre du document et les adresses `http`, `https` et `mailto` sont acceptés. Les cadres
+  (`<iframe>`) intégrés dans une page restent bloqués.
 - **Ouverture en mode Interact.** Une page HTML s'ouvre en lecture (Interact), pas en Annotate
   (`apps/web/src/review/review-app.tsx`, `apps/web/src/review-frame/review-frame.tsx`). Le choix fait ensuite
   est gardé dans le navigateur (clé `artifact-review-html-mode`, `annotate` ou `interact`, absente tant que

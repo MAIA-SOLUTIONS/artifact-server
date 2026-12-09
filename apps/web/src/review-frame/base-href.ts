@@ -1,4 +1,5 @@
 import { installFragmentLinks } from "./fragment-links.ts";
+import { installOutboundLinks } from "./outbound-links.ts";
 
 /**
  * Multi-file artifacts reference their sub-resources relatively. The viewer
@@ -52,6 +53,9 @@ function withResolvedDocumentResources(html: string, baseHref: string): string {
   const fragmentLinks = parsed.createElement("script");
   fragmentLinks.textContent = `(${installFragmentLinks.toString()})();`;
   parsed.body.append(fragmentLinks);
+  const outboundLinks = parsed.createElement("script");
+  outboundLinks.textContent = `(${installOutboundLinks.toString()})();`;
+  parsed.body.append(outboundLinks);
   const doctype = doctypeTag.exec(html)?.[0] ?? "";
   return `${doctype}${parsed.documentElement.outerHTML}`;
 }
