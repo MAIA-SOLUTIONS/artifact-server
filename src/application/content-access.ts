@@ -170,6 +170,15 @@ export interface AuthorizePreviewContentCommand {
   readonly token: Redacted.Redacted;
 }
 
+/** Input for naming the person behind one content-host request that carries no file path. */
+export type AuthorizeContentSessionCommand =
+  | {
+    readonly contentToken: string;
+    readonly kind: "version";
+    readonly sessionToken: Redacted.Redacted | null;
+  }
+  | {readonly kind: "lease"; readonly token: Redacted.Redacted};
+
 /** Expected failures from private and public content access. */
 export type ContentAccessFailure =
   | ArtifactNotFound
@@ -184,6 +193,13 @@ interface ContentAccessOperations {
   readonly authorizePreviewContent: (
     command: AuthorizePreviewContentCommand,
   ) => Effect.Effect<VersionContent | null, ContentAccessFailure>;
+  /**
+   * The live session or Review lease that a content-host request presents.
+   * A public link opens a page without a session, so it never passes here.
+   */
+  readonly authorizeContentSession: (
+    command: AuthorizeContentSessionCommand,
+  ) => Effect.Effect<ContentSessionRecord, ContentAccessFailure>;
   readonly authorizeVersionContent: (
     command: AuthorizeVersionContentCommand,
   ) => Effect.Effect<VersionContent | null, ContentAccessFailure>;
@@ -199,6 +215,10 @@ interface ContentAccessOperations {
   readonly resolvePublicArtifact: (
     artifactId: string,
   ) => Effect.Effect<PublishedVersion, ContentAccessFailure>;
+  /** The project that holds one artifact, for a signed-in reader redirected to Review. */
+  readonly locateArtifactProject: (
+    artifactId: string,
+  ) => Effect.Effect<string, ContentAccessFailure>;
 }
 
 /** Owns public-link and private version-scoped browser authorization. */
@@ -239,15 +259,14 @@ function makeContentAccessService(
   const resolveAuthorizedTarget = Effect.fn(
     "ContentAccessService.resolveAuthorizedTarget",
   )(function*(command: IssueContentBootstrapCommand) {
-    const project = command.projectId === null
-      ? yield* projects.resolveActiveProject({
+    // WHY: an artifact identifier is global, so it names its own project when none is given.
+    const project = yield* projects.getProject({
+      principal: command.principal,
+      projectId: command.projectId ?? (yield* projects.locateArtifactProject({
+        artifactId: command.artifactId,
         principal: command.principal,
-        projectId: null,
-      })
-      : yield* projects.getProject({
-        principal: command.principal,
-        projectId: command.projectId,
-      });
+      })),
+    });
     const current = yield* dependencies.repository.findCurrentVersion(
       project.id,
       command.artifactId,
@@ -394,6 +413,26 @@ function makeContentAccessService(
     return session === null ? yield* sessionRequired() : content;
   });
 
+  const authorizeContentSession = Effect.fn(
+    "ContentAccessService.authorizeContentSession",
+  )(function*(command: AuthorizeContentSessionCommand) {
+    const now = DateTime.formatIso(yield* dependencies.clock.now);
+    if (command.kind === "lease") {
+      const lease = yield* dependencies.repository.findPreviewLease(
+        dependencies.secrets.digest(command.token),
+        now,
+      );
+      return lease === null ? yield* sessionRequired() : lease;
+    }
+    if (command.sessionToken === null) return yield* sessionRequired();
+    const session = yield* dependencies.repository.findContentSession(
+      dependencies.secrets.digest(command.sessionToken),
+      command.contentToken,
+      now,
+    );
+    return session === null ? yield* sessionRequired() : session;
+  });
+
   const authorizePreviewContent = Effect.fn(
     "ContentAccessService.authorizePreviewContent",
   )(function*(command: AuthorizePreviewContentCommand) {
@@ -436,7 +475,21 @@ function makeContentAccessService(
     return current;
   });
 
+  const locateArtifactProject = Effect.fn(
+    "ContentAccessService.locateArtifactProject",
+  )(function*(artifactId: string) {
+    const current = yield* dependencies.repository.findCurrentVersion(null, artifactId);
+    if (current === null) {
+      return yield* Effect.fail(
+        new ArtifactNotFound({message: "The artifact does not exist."}),
+      );
+    }
+    return current.artifact.projectId;
+  });
+
   return ContentAccessService.of({
+    locateArtifactProject,
+    authorizeContentSession,
     authorizePreviewContent,
     authorizeVersionContent,
     exchangeContentBootstrap,

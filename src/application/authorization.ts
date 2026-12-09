@@ -36,6 +36,10 @@ export interface AuthorizationOperations {
   readonly requireArtifactSharing: (
     principal: Principal,
   ) => Effect.Effect<void, AuthorizationDenied>;
+  /** Moving an artifact to another project: owners and keys that manage every artifact. */
+  readonly requireArtifactMove: (
+    principal: Principal,
+  ) => Effect.Effect<void, AuthorizationDenied>;
   readonly requireArtifactListing: (
     principal: Principal,
   ) => Effect.Effect<void, AuthorizationDenied>;
@@ -46,6 +50,10 @@ export interface AuthorizationOperations {
     principal: Principal,
   ) => Effect.Effect<void, AuthorizationDenied>;
   readonly requireArtifactRead: (
+    principal: Principal,
+  ) => Effect.Effect<void, AuthorizationDenied>;
+  /** Saving or removing page data: people, and keys that comment or manage every artifact. */
+  readonly requireArtifactDataWrite: (
     principal: Principal,
   ) => Effect.Effect<void, AuthorizationDenied>;
   readonly requireCommentRead: (
@@ -137,6 +145,19 @@ function makeAuthorizationService(
     yield* denied();
   });
 
+  const requireArtifactMove = Effect.fn(
+    "AuthorizationService.requireArtifactMove",
+  )(function*(principal: Principal) {
+    yield* requireInstallation(principal);
+    if (
+      isHumanAdministrator(principal) ||
+      hasCapability(principal, principalCapabilities.manageAnyArtifact)
+    ) {
+      return;
+    }
+    yield* denied();
+  });
+
   // Direct humans are not agents: the registry, claim, and report surface is
   // reserved for service principals holding the agent connection capability.
   const requireAgentConnection = Effect.fn(
@@ -209,6 +230,20 @@ function makeAuthorizationService(
     if (
       isDirectHumanPrincipal(principal) ||
       hasCapability(principal, principalCapabilities.readArtifacts) ||
+      hasCapability(principal, principalCapabilities.manageAnyArtifact)
+    ) {
+      return;
+    }
+    yield* denied();
+  });
+
+  const requireArtifactDataWrite = Effect.fn(
+    "AuthorizationService.requireArtifactDataWrite",
+  )(function*(principal: Principal) {
+    yield* requireInstallation(principal);
+    if (
+      isDirectHumanPrincipal(principal) ||
+      hasCapability(principal, principalCapabilities.writeComments) ||
       hasCapability(principal, principalCapabilities.manageAnyArtifact)
     ) {
       return;
@@ -322,10 +357,12 @@ function makeAuthorizationService(
     requireInstallationAdministration,
     requireNotGuest,
     requireArtifactSharing,
+    requireArtifactMove,
     requireArtifactListing,
     requireArtifactCreation,
     requireArtifactManagement,
     requireArtifactRead,
+    requireArtifactDataWrite,
     requireCommentRead,
     requireCommentWrite,
     requireContentSession,

@@ -11,6 +11,12 @@ import {
   outboundLinkProtocols,
 } from "./outbound-links.ts";
 import {
+  bridgeMessageSchema,
+  isTypeToCommentOutsideAnnotate,
+  viewerModeFor,
+} from "./selection-policy.ts";
+import {pageLeaseReplyFor, pageLeaseRequestSchema} from "./lease-relay.ts";
+import {
   hostMessageSchema,
   reviewAnchorFrom,
   reviewProtocolVersion,
@@ -80,11 +86,44 @@ export function ReviewFrame(): React.ReactNode {
   const [session, setSession] = useState<ReviewSession | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const viewerRef = useRef<ViewerHandle | null>(null);
+  const annotateModeRef = useRef(false);
   const paintedIdsRef = useRef<ReadonlySet<string>>(new Set<string>());
+  const leaseAskerRef = useRef<Window | null>(null);
+
+  annotateModeRef.current = session?.annotateModeActive ?? false;
+
+  useEffect(() => {
+    // WHY: registered in the capture phase so it runs before the viewer's own message listener.
+    const dropTypeToComment = (event: MessageEvent<unknown>): void => {
+      const message = bridgeMessageSchema.safeParse(event.data);
+      if (
+        message.success
+        && isTypeToCommentOutsideAnnotate(message.data.type, annotateModeRef.current)
+      ) {
+        event.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener("message", dropTypeToComment, true);
+    return () => window.removeEventListener("message", dropTypeToComment, true);
+  }, []);
 
   const send = useCallback((message: FrameMessage): void => {
     window.parent.postMessage(message, window.location.origin);
   }, []);
+
+  useEffect(() => {
+    // WHY: the page's access to its saved data is a lease the host issued, and only the host holds the session that can issue another, so the frame only relays the page's request.
+    const relayLeaseRequest = (event: MessageEvent<unknown>): void => {
+      const viewerWindow = document.querySelector("iframe")?.contentWindow;
+      if (viewerWindow === null || viewerWindow === undefined) return;
+      if (event.source !== viewerWindow) return;
+      if (!pageLeaseRequestSchema.safeParse(event.data).success) return;
+      leaseAskerRef.current = viewerWindow;
+      send({type: "as-review-lease-request", v: reviewProtocolVersion});
+    };
+    window.addEventListener("message", relayLeaseRequest);
+    return () => window.removeEventListener("message", relayLeaseRequest);
+  }, [send]);
 
   useEffect(() => {
     // Framed by the application shell or nothing: a top-level review frame has
@@ -106,6 +145,12 @@ export function ReviewFrame(): React.ReactNode {
       }
       if (message.type === "as-review-theme") {
         applyTheme(message);
+        return;
+      }
+      if (message.type === "as-review-lease" || message.type === "as-review-lease-failed") {
+        // WHY: the sandboxed page has an opaque origin, which only the "*" target can address; the window is the one that asked.
+        leaseAskerRef.current?.postMessage(pageLeaseReplyFor(message), "*");
+        leaseAskerRef.current = null;
         return;
       }
       if (message.type === "as-review-annotations") {
@@ -221,7 +266,7 @@ export function ReviewFrame(): React.ReactNode {
       fullViewport
       hideControls
       inputMethod="pinpoint"
-      mode="comment"
+      mode={viewerModeFor(session.annotateModeActive)}
       onAddAnnotation={handleAdd}
       onAnnotateModeExit={session.supportsAnnotateMode
         ? () => requestAnnotateMode(false)

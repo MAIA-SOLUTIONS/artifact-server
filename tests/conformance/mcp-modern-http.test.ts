@@ -75,6 +75,7 @@ const linkedPublicationResultSchema = z.object({
   artifact: z.object({id: z.string(), name: z.string()}).loose(),
   links: z.object({
     artifact: z.url(),
+    latestReview: z.url(),
     live: z.url().nullable(),
     review: z.url(),
     version: z.url(),
@@ -96,7 +97,12 @@ const publicationResultSchema = z.object({
   version: z.object({id: z.string()}).loose(),
 });
 const publicationCommitResultSchema = publicationResultSchema.extend({
-  links: z.object({artifact: z.url(), review: z.url(), version: z.url()}),
+  links: z.object({
+    artifact: z.url(),
+    latestReview: z.url(),
+    review: z.url(),
+    version: z.url(),
+  }),
 });
 
 describe("modern MCP HTTP", () => {
@@ -159,9 +165,13 @@ describe("modern MCP HTTP", () => {
     expect(discoveryResult.supportedVersions).toEqual([protocolVersion]);
     expect(discoveryResult.instructions).toContain("artifact_create_upload");
     expect(discoveryResult.instructions).toContain("actual files");
-    expect(discoveryResult.instructions).toContain("links.review first");
+    expect(discoveryResult.instructions).toContain("links.latestReview first");
+    expect(discoveryResult.instructions).toContain("CONTENT_NOT_PUBLIC");
+    expect(discoveryResult.instructions).toContain("artifact_move");
+    expect(discoveryResult.instructions).toContain("never with localStorage");
+    expect(discoveryResult.instructions).toContain("artifact_data_list");
     expect(discoveryResult.instructions).toContain(
-      "artifact_open returns reviewUrl for exact full-screen Review",
+      "artifact_open returns latestReviewUrl (newest version, preferred for human handoff), reviewUrl for an exact version",
     );
     expect(discoveryResult.instructions).toContain(
       "never describe browserUrl as a Review link",
@@ -211,6 +221,11 @@ describe("modern MCP HTTP", () => {
       "artifact_share_list",
       "artifact_share_set",
       "artifact_share_remove",
+      "artifact_data_list",
+      "artifact_data_get",
+      "artifact_data_set",
+      "artifact_data_delete",
+      "artifact_move",
       "artifact_restore_version",
       "artifact_delete",
       "artifact_link",
@@ -437,9 +452,15 @@ describe("modern MCP HTTP", () => {
     expect(committed.replayed).toBe(false);
     expect(commitResult.content[0]?.text).toBe([
       "Published \"MCP publication proof\".",
-      `Review and comment: ${committed.links.review}`,
+      `Link to give the user (always opens the newest version): ${committed.links.latestReview}`,
+      `This exact version only: ${committed.links.review}`,
       `Raw artifact: ${committed.links.version}`,
     ].join("\n"));
+    expect(Object.fromEntries(new URL(committed.links.latestReview).searchParams)).toEqual({
+      artifact: committed.artifact.id,
+      project: "prj_default",
+      view: "focus",
+    });
     expect(Object.fromEntries(new URL(committed.links.review).searchParams)).toEqual({
       artifact: committed.artifact.id,
       project: "prj_default",
@@ -508,9 +529,11 @@ describe("modern MCP HTTP", () => {
       artifactId: z.string(),
       browserUrl: z.url(),
       exactVersion: z.boolean(),
+      latestReviewUrl: z.url(),
       reviewUrl: z.url(),
       versionId: z.string(),
     }).parse(openedResult.structuredContent);
+    expect(new URL(opened.latestReviewUrl).searchParams.has("version")).toBe(false);
     expect(opened.artifactId).toBe(committed.artifact.id);
     expect(opened.versionId).toBe(committed.version.id);
     expect(opened.exactVersion).toBe(false);
@@ -859,6 +882,218 @@ describe("modern MCP HTTP", () => {
     });
     expect(invalid.isError).toBe(true);
     expect(invalid.content[0]?.text).toContain("INVALID_INPUT");
+  });
+
+  test("artifact_data tools read, prepare and reset what a page saves", async () => {
+    expect.hasAssertions();
+    const bytes = new TextEncoder().encode("Page with saved choices\n");
+    const upload = createUploadResultSchema.parse((await callTool(
+      server,
+      installation.apiToken,
+      {
+        arguments: {
+          entryPath: "proof.txt",
+          files: [declaredMcpFile("proof.txt", "text/plain", bytes)],
+        },
+        name: "artifact_create_upload",
+      },
+    )).structuredContent);
+    await uploadMcpFiles(upload, new Map([["proof.txt", bytes]]));
+    const committed = publicationCommitResultSchema.parse((await callTool(
+      server,
+      installation.apiToken,
+      {
+        arguments: {
+          idempotencyKey: "mcp-page-data-commit-0001",
+          target: {kind: "new_artifact", name: "MCP page data"},
+          uploadId: upload.uploadId,
+        },
+        name: "artifact_commit_upload",
+      },
+    )).structuredContent);
+    const artifactId = committed.artifact.id;
+    const entrySchema = z.object({
+      key: z.string(),
+      revision: z.number().int().positive(),
+      updatedAt: z.string(),
+      updatedBy: z.object({name: z.string(), principalId: z.string()}),
+      value: z.unknown(),
+    });
+
+    const empty = await callTool(server, installation.apiToken, {
+      arguments: {artifactId},
+      name: "artifact_data_list",
+    });
+    expect(empty.structuredContent).toEqual({artifactId, entries: []});
+
+    const saved = z.object({entry: entrySchema}).parse((await callTool(
+      server,
+      installation.apiToken,
+      {
+        arguments: {artifactId, key: "reponse-1", value: {choix: "valider", notes: ["a", "b"]}},
+        name: "artifact_data_set",
+      },
+    )).structuredContent);
+    expect(saved.entry).toMatchObject({
+      key: "reponse-1",
+      revision: 1,
+      value: {choix: "valider", notes: ["a", "b"]},
+    });
+    await callTool(server, installation.apiToken, {
+      arguments: {artifactId, key: "consigne", value: null},
+      name: "artifact_data_set",
+    });
+
+    const listed = z.object({entries: z.array(entrySchema)}).parse((await callTool(
+      server,
+      installation.apiToken,
+      {arguments: {artifactId}, name: "artifact_data_list"},
+    )).structuredContent);
+    expect(listed.entries.map((entry) => entry.key)).toEqual(["consigne", "reponse-1"]);
+    const one = z.object({entry: entrySchema}).parse((await callTool(
+      server,
+      installation.apiToken,
+      {arguments: {artifactId, key: "consigne"}, name: "artifact_data_get"},
+    )).structuredContent);
+    expect(one.entry.value).toBeNull();
+
+    const removed = await callTool(server, installation.apiToken, {
+      arguments: {artifactId, key: "reponse-1"},
+      name: "artifact_data_delete",
+    });
+    expect(removed.structuredContent).toEqual({artifactId, key: "reponse-1", removed: true});
+    const removedAgain = await callTool(server, installation.apiToken, {
+      arguments: {artifactId, key: "reponse-1"},
+      name: "artifact_data_delete",
+    });
+    expect(removedAgain.structuredContent).toMatchObject({removed: false});
+    const missing = await callTool(server, installation.apiToken, {
+      arguments: {artifactId, key: "reponse-1"},
+      name: "artifact_data_get",
+    });
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0]?.text).toContain("ARTIFACT_DATA_NOT_FOUND");
+    const invalid = await callTool(server, installation.apiToken, {
+      arguments: {artifactId, key: "mauvaise cle", value: 1},
+      name: "artifact_data_set",
+    });
+    expect(invalid.isError).toBe(true);
+    expect(invalid.content[0]?.text).toContain("INVALID_INPUT");
+    const tooBig = await callTool(server, installation.apiToken, {
+      arguments: {artifactId, key: "grand", value: "x".repeat(262_150)},
+      name: "artifact_data_set",
+    });
+    expect(tooBig.isError).toBe(true);
+    expect(tooBig.content[0]?.text).toContain("ARTIFACT_DATA_LIMIT_EXCEEDED");
+
+    const capabilities = z.object({
+      pageData: z.object({
+        maximumKeyCharacters: z.literal(128),
+        maximumKeys: z.literal(500),
+        maximumValueBytes: z.literal(262_144),
+        script: z.literal("/__artifact-data.js"),
+      }),
+    }).parse((await callTool(server, installation.apiToken, {
+      arguments: {},
+      name: "artifact_capabilities",
+    })).structuredContent);
+    expect(capabilities.pageData.maximumKeys).toBe(500);
+  });
+
+  test("artifact_move files a page under another project and keeps its identifier", async () => {
+    expect.hasAssertions();
+    const bytes = new TextEncoder().encode("Moved through MCP\n");
+    const upload = createUploadResultSchema.parse((await callTool(
+      server,
+      installation.apiToken,
+      {
+        arguments: {
+          entryPath: "proof.txt",
+          files: [declaredMcpFile("proof.txt", "text/plain", bytes)],
+        },
+        name: "artifact_create_upload",
+      },
+    )).structuredContent);
+    await uploadMcpFiles(upload, new Map([["proof.txt", bytes]]));
+    const committed = publicationCommitResultSchema.parse((await callTool(
+      server,
+      installation.apiToken,
+      {
+        arguments: {
+          idempotencyKey: "mcp-move-at-commit-0001",
+          target: {kind: "new_artifact", name: "MCP moved proof"},
+          uploadId: upload.uploadId,
+        },
+        name: "artifact_commit_upload",
+      },
+    )).structuredContent);
+    const created = z.object({project: z.object({id: z.string()}).loose()}).parse((await callTool(
+      server,
+      installation.apiToken,
+      {arguments: {name: "Maia"}, name: "project_create"},
+    )).structuredContent);
+
+    const moved = publicationCommitResultSchema.parse((await callTool(
+      server,
+      installation.apiToken,
+      {
+        arguments: {
+          artifactId: committed.artifact.id,
+          expectedCurrentVersionId: committed.version.id,
+          targetProjectId: created.project.id,
+        },
+        name: "artifact_move",
+      },
+    )).structuredContent);
+    expect(moved.artifact).toMatchObject({id: committed.artifact.id, projectId: created.project.id});
+    expect(Object.fromEntries(new URL(moved.links.latestReview).searchParams)).toEqual({
+      artifact: committed.artifact.id,
+      project: created.project.id,
+      view: "focus",
+    });
+
+    const stale = await callTool(server, installation.apiToken, {
+      arguments: {
+        artifactId: committed.artifact.id,
+        expectedCurrentVersionId: "ver_not_current",
+        targetProjectId: committed.artifact.projectId,
+      },
+      name: "artifact_move",
+    });
+    expect(stale.isError).toBe(true);
+    expect(stale.content[0]?.text).toContain("ARTIFACT_MUTATION_CONFLICT");
+
+    // Two active projects now exist: an artifact identifier alone must still be enough.
+    const bare = {artifactId: committed.artifact.id};
+    const got = z.object({artifact: z.object({projectId: z.string()}).loose()}).parse(
+      (await callTool(server, installation.apiToken, {arguments: bare, name: "artifact_get"}))
+        .structuredContent,
+    );
+    expect(got.artifact.projectId).toBe(created.project.id);
+    const listedComments = await callTool(server, installation.apiToken, {
+      arguments: bare,
+      name: "comment_list",
+    });
+    expect(listedComments.isError).not.toBe(true);
+    expect(listedComments.structuredContent).toMatchObject({items: []});
+    const versionsList = await callTool(server, installation.apiToken, {
+      arguments: bare,
+      name: "artifact_version_list",
+    });
+    expect(versionsList.isError).not.toBe(true);
+
+    const unknown = await callTool(server, installation.apiToken, {
+      arguments: {artifactId: "art_missing"},
+      name: "artifact_get",
+    });
+    expect(unknown.isError).toBe(true);
+    expect(unknown.content[0]?.text).toContain("ARTIFACT_NOT_FOUND");
+    const wrongProject = await callTool(server, installation.apiToken, {
+      arguments: {...bare, projectId: committed.artifact.projectId},
+      name: "artifact_get",
+    });
+    expect(wrongProject.isError).toBe(true);
+    expect(wrongProject.content[0]?.text).toContain("ARTIFACT_NOT_FOUND");
   });
 
   test("external credentials use the same installation and capability policy as HTTP", async () => {

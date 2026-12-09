@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { Context, DateTime, Effect, Layer } from "effect";
 
@@ -50,6 +50,7 @@ import type {
   DeleteArtifact,
   ListArtifactActions,
   ListArtifacts,
+  MoveArtifact,
   RestoreArtifactVersion,
 } from "../core/ports.js";
 
@@ -99,6 +100,18 @@ export interface ChangeArtifactTagsCommand extends ReadArtifactCommand {
   readonly expectedCurrentVersionId: string;
   readonly idempotencyKey: string;
   readonly tags: readonly string[];
+}
+
+/**
+ * Input for moving one artifact, with all its versions, comments and shares,
+ * to another project. The artifact keeps its identifier.
+ */
+export interface MoveArtifactCommand {
+  readonly artifactId: string;
+  readonly expectedCurrentVersionId: string;
+  readonly idempotencyKey: string | null;
+  readonly principal: Principal;
+  readonly targetProjectId: string;
 }
 
 /** Input for listing active artifacts visible to one principal. */
@@ -177,6 +190,12 @@ export interface ArtifactManagementRepository {
   readonly listArtifacts: (
     command: ListArtifacts,
   ) => Effect.Effect<ArtifactPage, ArtifactRepositoryFailure>;
+  readonly moveArtifact: (
+    command: MoveArtifact,
+  ) => Effect.Effect<
+    ArtifactState,
+    ArtifactMutationConflict | ArtifactNotFound | ArtifactRepositoryFailure
+  >;
   readonly restoreVersion: (
     command: RestoreArtifactVersion,
   ) => Effect.Effect<
@@ -236,6 +255,9 @@ interface ArtifactManagementOperations {
   readonly listArtifacts: (
     command: ListArtifactsCommand,
   ) => Effect.Effect<ArtifactPage, ArtifactManagementFailure>;
+  readonly moveArtifact: (
+    command: MoveArtifactCommand,
+  ) => Effect.Effect<ArtifactState, ArtifactManagementFailure>;
   readonly restoreVersion: (
     command: RestoreArtifactVersionCommand,
   ) => Effect.Effect<ArtifactState, ArtifactManagementFailure>;
@@ -284,10 +306,20 @@ function makeArtifactManagementService(
 ): ArtifactManagementOperations {
   const resolveProjectForRead = Effect.fn(
     "ArtifactManagementService.resolveProjectForRead",
-  )(function*(principal: Principal, projectId: string | null) {
-    return projectId === null
-      ? yield* projects.resolveActiveProject({principal, projectId})
-      : yield* projects.getProject({principal, projectId});
+  )(function*(
+    principal: Principal,
+    projectId: string | null,
+    artifactId: string | null,
+  ) {
+    if (projectId !== null) return yield* projects.getProject({principal, projectId});
+    // WHY: an artifact identifier is global, so it names its own project when none is given.
+    if (artifactId === null) {
+      return yield* projects.resolveActiveProject({principal, projectId});
+    }
+    return yield* projects.getProject({
+      principal,
+      projectId: yield* projects.locateArtifactProject({artifactId, principal}),
+    });
   });
 
   const requireArtifact = Effect.fn("ArtifactManagementService.requireArtifact")(
@@ -350,6 +382,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       const artifact = yield* requireArtifact(project.id, command.artifactId);
       yield* authorization.requireArtifactRead(command.principal);
@@ -372,6 +405,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       // The artifact and version reads are independent, so they run in one
       // round of concurrent queries; existence and authorization checks keep
@@ -410,6 +444,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       // The artifact read and the version listing are independent, so they
       // run concurrently; existence and authorization checks keep their
@@ -446,6 +481,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        null,
       );
       return yield* dependencies.repository.listArtifacts({
         comments,
@@ -467,6 +503,7 @@ function makeArtifactManagementService(
     const project = yield* resolveProjectForRead(
       command.principal,
       command.projectId,
+      command.artifactId,
     );
     const artifact = yield* requireArtifactForAdministration(
       project.id,
@@ -486,6 +523,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       const artifact = yield* requireArtifact(project.id, command.artifactId);
       yield* authorization.requireArtifactManagement(command.principal);
@@ -518,6 +556,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       const artifact = yield* requireArtifact(project.id, command.artifactId);
       yield* authorization.requireArtifactManagement(command.principal);
@@ -549,6 +588,7 @@ function makeArtifactManagementService(
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       const artifact = yield* requireArtifact(project.id, command.artifactId);
       yield* authorization.requireArtifactManagement(command.principal);
@@ -576,11 +616,36 @@ function makeArtifactManagementService(
     },
   );
 
+  const moveArtifact = Effect.fn("ArtifactManagementService.moveArtifact")(
+    function*(command: MoveArtifactCommand) {
+      yield* authorization.requireArtifactMove(command.principal);
+      // WHY: the destination must exist and accept new work; the source project is read from the artifact itself, so the caller need not know it.
+      const target = yield* projects.resolveActiveProject({
+        principal: command.principal,
+        projectId: command.targetProjectId,
+      });
+      const idempotencyKey = command.idempotencyKey === null
+        ? `move-${randomUUID()}`
+        : yield* parseIdempotencyKey(command.idempotencyKey);
+      const createdAt = DateTime.formatIso(yield* dependencies.clock.now);
+      return yield* dependencies.repository.moveArtifact({
+        artifactId: command.artifactId,
+        authorizedByPrincipalId: command.principal.authorizedByPrincipalId,
+        createdAt,
+        expectedCurrentVersionId: command.expectedCurrentVersionId,
+        idempotencyKey,
+        principalId: command.principal.id,
+        targetProjectId: target.id,
+      });
+    },
+  );
+
   const deleteArtifact = Effect.fn("ArtifactManagementService.deleteArtifact")(
     function*(command: DeleteArtifactCommand) {
       const project = yield* resolveProjectForRead(
         command.principal,
         command.projectId,
+        command.artifactId,
       );
       const artifact = yield* requireArtifactForAdministration(
         project.id,
@@ -619,6 +684,7 @@ function makeArtifactManagementService(
     listArtifactActions,
     listArtifacts,
     listVersions,
+    moveArtifact,
     restoreVersion,
   });
 }

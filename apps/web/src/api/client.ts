@@ -307,8 +307,11 @@ export interface ArtifactAction {
     | "comment_reply"
     | "comment_resolve"
     | "comment_update"
+    | "data_delete"
+    | "data_set"
     | "delete"
     | "link"
+    | "move"
     | "publish"
     | "relink"
     | "restore";
@@ -407,8 +410,11 @@ const actionSchema: z.ZodType<ArtifactAction> = z.object({
     "comment_reply",
     "comment_resolve",
     "comment_update",
+    "data_delete",
+    "data_set",
     "delete",
     "link",
+    "move",
     "publish",
     "relink",
     "restore",
@@ -1090,6 +1096,21 @@ export const api = {
       body: JSON.stringify({ expectedCurrentVersionId, tags }),
       headers: mutationHeaders(idempotencyKey),
       method: "PATCH",
+    },
+  ),
+  /** File the artifact under another project; its identifier and history stay. */
+  moveArtifact: (
+    artifactId: string,
+    targetProjectId: string,
+    expectedCurrentVersionId: string,
+    idempotencyKey: string,
+  ) => request(
+    artifactStateSchema,
+    `/api/v1/artifacts/${encodeURIComponent(artifactId)}/move`,
+    {
+      body: JSON.stringify({ expectedCurrentVersionId, projectId: targetProjectId }),
+      headers: mutationHeaders(idempotencyKey),
+      method: "POST",
     },
   ),
   deleteArtifact: (

@@ -32,6 +32,10 @@ import {
 } from "../application/artifact-management.js";
 import {ArtifactAccessService} from "../application/artifact-access.js";
 import {
+  type ArtifactDataDependencies,
+  ArtifactDataService,
+} from "../application/artifact-data.js";
+import {
   type ArtifactSharingDependencies,
   ArtifactSharingService,
 } from "../application/artifact-sharing.js";
@@ -83,6 +87,7 @@ import {
 import {
   AgentDispatchNotFound,
   AgentNotFound,
+  ArtifactDataLimitExceeded,
   ArtifactNotFound,
   ArtifactMutationConflict,
   ArtifactRepositoryFailure,
@@ -216,6 +221,7 @@ export function createApplicationLayer(
   | AuthenticationService
   | ArtifactCommentService
   | ArtifactAccessService
+  | ArtifactDataService
   | ArtifactManagementService
   | ArtifactSharingService
   | AuthorizationService
@@ -419,6 +425,10 @@ export function createApplicationLayer(
           ? cause
           : repositoryFailure("createProject", cause),
       }),
+      findArtifactProjectId: (artifactId) => Effect.tryPromise({
+        try: () => adapters.repository.findArtifactProjectId(artifactId),
+        catch: (cause) => repositoryFailure("findArtifactProjectId", cause),
+      }),
       findProject: (projectId) => Effect.tryPromise({
         try: () => adapters.repository.findProject(projectId),
         catch: (cause) => repositoryFailure("findProject", cause),
@@ -530,6 +540,40 @@ export function createApplicationLayer(
         }),
     },
   };
+  const dataDependencies: ArtifactDataDependencies = {
+    clock,
+    newActionKey: () => `data-${randomUUID()}`,
+    repository: {
+      deleteArtifactData: (command) =>
+        Effect.tryPromise({
+          try: () => adapters.repository.deleteArtifactData(command),
+          catch: (cause) => repositoryFailure("deleteArtifactData", cause),
+        }),
+      findArtifact: (projectId, artifactId) =>
+        Effect.tryPromise({
+          try: () => adapters.repository.findArtifact(projectId, artifactId),
+          catch: (cause) => repositoryFailure("findArtifact", cause),
+        }),
+      findArtifactData: (artifactId, key) =>
+        Effect.tryPromise({
+          try: () => adapters.repository.findArtifactData(artifactId, key),
+          catch: (cause) => repositoryFailure("findArtifactData", cause),
+        }),
+      listArtifactData: (artifactId) =>
+        Effect.tryPromise({
+          try: () => adapters.repository.listArtifactData(artifactId),
+          catch: (cause) => repositoryFailure("listArtifactData", cause),
+        }),
+      upsertArtifactData: (command) =>
+        Effect.tryPromise({
+          try: () => adapters.repository.upsertArtifactData(command),
+          catch: (cause) =>
+            cause instanceof ArtifactDataLimitExceeded
+              ? cause
+              : repositoryFailure("upsertArtifactData", cause),
+        }),
+    },
+  };
   const managementDependencies: ArtifactManagementDependencies = {
     clock,
     repository: {
@@ -547,6 +591,11 @@ export function createApplicationLayer(
         Effect.tryPromise({
           try: () => adapters.repository.deleteArtifact(command),
           catch: classifyDeleteFailure,
+        }),
+      moveArtifact: (command) =>
+        Effect.tryPromise({
+          try: () => adapters.repository.moveArtifact(command),
+          catch: classifyMoveFailure,
         }),
       findArtifact: (projectId, artifactId) =>
         Effect.tryPromise({
@@ -1127,6 +1176,11 @@ export function createApplicationLayer(
       Layer.mergeAll(authorizationLayer, identityLayer, projectLayer),
     ),
   );
+  const dataLayer = ArtifactDataService.layer(dataDependencies).pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(accessLayer, authorizationLayer, projectLayer),
+    ),
+  );
   const projectGitHistoryLayer = ProjectGitHistoryService.layer(
     projectGitHistoryDependencies,
   ).pipe(Layer.provideMerge(Layer.mergeAll(authorizationLayer, projectLayer)));
@@ -1271,6 +1325,7 @@ export function createApplicationLayer(
   );
   return Layer.mergeAll(
     accessLayer,
+    dataLayer,
     sharingLayer,
     authenticationLayer,
     commentLayer,
@@ -1492,6 +1547,19 @@ function classifyChangeTagsFailure(cause: unknown):
     return cause;
   }
   return repositoryFailure("changeTags", cause);
+}
+
+function classifyMoveFailure(cause: unknown):
+  | ArtifactNotFound
+  | ArtifactMutationConflict
+  | ArtifactRepositoryFailure {
+  if (
+    cause instanceof ArtifactNotFound ||
+    cause instanceof ArtifactMutationConflict
+  ) {
+    return cause;
+  }
+  return repositoryFailure("moveArtifact", cause);
 }
 
 function classifyRestoreFailure(cause: unknown):

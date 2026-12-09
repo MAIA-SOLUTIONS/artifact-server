@@ -115,9 +115,128 @@ Remove (désactivation). Aucune nouvelle feuille de style : les blocs reprennent
 - Aucun e-mail n'est envoyé à l'invité : le lien de la page se copie dans la fenêtre Share.
 - Pas de partage « à un groupe » ni de lien d'invitation.
 
+## Suivi de la dernière version, déplacement entre projets, sélection de texte
+
+Trois demandes d'usage, traitées ensemble.
+
+### Suivi de la dernière version
+
+Avant, `links.review` contenait `&version=<id>` et la page de lecture réécrivait la version courante dans l'adresse : un onglet
+restait sur l'ancienne version, même après F5.
+
+| Sujet | Règle |
+|---|---|
+| Lien à donner | `links.latestReview` : `/review?artifact=&project=&view=focus`, sans `version`. Présent à la publication (HTTP, MCP, CLI), dans `GET /api/v1/artifacts/:id` (`links.latestReview`), dans `artifact_get` (`links.latestReview`) et `artifact_open` (`latestReviewUrl`). `links.review` reste exact (version figée, contrat amont). |
+| Suivi | La page suit la dernière version quand l'adresse n'a pas de `version` ou que la version affichée est la courante. Une ancienne version choisie dans l'historique reste affichée, et son `version` reste dans l'adresse. |
+| Adresse | En suivi, `replaceState` n'écrit pas `version` : F5 et favori ouvrent toujours la dernière version. |
+| Cadence | Relecture toutes les 20 s (`versionFollowIntervalMilliseconds`), rien quand l'onglet est caché, une relecture au retour sur l'onglet (`visibilitychange`, déjà géré par `useCommentPoll`). Les artefacts liés à un fichier gardent 7 s. |
+| Bascule | « Nouvelle version affichée » (zone `role="status"` toujours présente, effacée après 8 s). Si un commentaire est en cours de saisie (brouillon non vide pour cette page), la page ne bascule pas : « Une nouvelle version est disponible. » avec le bouton « Afficher la nouvelle version ». |
+| Code | Logique pure dans `apps/web/src/review/version-follow.ts`, testée par `tests/client/version-follow.test.ts`. |
+
+Les consignes MCP (`agentInstructions`, descriptions d'outils), `docs/mcp.md`, `docs/cli.md` et le skill `skills/artifact-server`
+recommandent `links.latestReview`. `links.artifact` (`/artifacts/<id>`) ne marche que pour une page publique (`CONTENT_NOT_PUBLIC`
+sinon) : les consignes disent de ne pas le donner pour une page privée. Pour une personne connectée, `/artifacts/<id>` d'une page
+privée redirige maintenant (302) vers le `/review` sans `version` ; sans session, l'erreur `CONTENT_NOT_PUBLIC` reste.
+
+Limite : un texte en cours de saisie dans la fenêtre de commentaire de la page elle-même (mode Annotate, avant envoi) n'est pas
+vu par la détection de brouillon ; seuls les brouillons de la colonne de commentaires le sont.
+
+### Déplacer une page vers un autre projet
+
+| Élément | Détail |
+|---|---|
+| HTTP | `POST /api/v1/artifacts/:artifactId/move`, corps `{projectId, expectedCurrentVersionId}` (`projectId` = projet de destination), en-tête `Idempotency-Key` facultatif. Réponse : état de la page (`artifact`, `version`, `replayed`, `links` avec `latestReview`). 404 si la page ou le projet n'existe pas, 409 si la version a changé, si le projet est archivé ou si des commentaires sont tenus par un envoi à un agent non livré, 403 sans droit. |
+| Droits | Propriétaire (rôle `administrator`) ou clé avec `artifact:manage:any` (`requireArtifactMove`). Un invité ne peut pas. |
+| MCP | `artifact_move` : `{artifactId, targetProjectId, expectedCurrentVersionId, idempotencyKey?}`. |
+| CLI | `artifactserver move <page> --project <destination> (--expected-version <id> | --from-project <id>)`. |
+| Interface | Panneau de détails, ligne « Project » : un menu pour choisir le projet (propriétaires seulement). La page reste ouverte et le catalogue suit. |
+| Ce qui suit la page | Identifiant, versions et jetons de contenu, commentaires et réponses, partages, étiquettes, sessions et amorces de contenu, historique des actions (une ligne `move` est ajoutée), enregistrements d'idempotence (sauf si la même clé existe déjà dans la destination : supprimés), état Git history. |
+| Répété | Déplacer vers le projet où la page est déjà ne fait rien (`replayed: true`, pas de ligne d'historique). |
+
+SQLite : les déclencheurs `*_project_update` qui interdisent de changer le projet d'une ligne sont gardés, mais laissent passer la
+page dont l'identifiant figure dans `artifact_move_grants`, table remplie puis vidée par la transaction du déplacement
+(schéma 15). PostgreSQL : migration 14 `artifact_move`, qui autorise `move` dans `actions` et rend différables les clés
+étrangères composites qui contiennent `project_id` ; le déplacement les vérifie au commit. D1 (Cloudflare) refuse
+explicitement, comme pour le partage.
+
+Identifiant de page sans `projectId` : l'identifiant d'une page est global, donc toute requête HTTP ou tout outil MCP qui porte un
+`artifactId` retrouve le projet de la page (`locateArtifactProject`, `src/application/project-management.ts`) : lecture, versions,
+commentaires, partages, sessions de contenu, comparaison, changement de visibilité ou d'étiquettes, restauration, suppression,
+fichiers liés. Les contrôles de droits sont ceux d'avant ; une page absente et une page que l'appelant ne peut pas voir
+répondent la même 404, et un `projectId` fourni qui n'est pas celui de la page reste une 404. Lister les pages, préparer un
+envoi et créer une page exigent toujours un projet dès qu'il y en a plusieurs actifs, ainsi que l'historique Git. Les
+commentaires d'un envoi déjà livré gardent leur ligne d'envoi dans l'ancien projet.
+
+### Sélection de texte dans la page de lecture
+
+Le visualiseur ouvrait la fenêtre de commentaire dès qu'un texte était sélectionné (mode `comment`) et lui donnait le focus, ce qui
+empêchait de copier. En mode Interact (lecture, par défaut), `viewerModeFor` choisit maintenant le mode `selection` du visualiseur :
+la sélection fait seulement apparaître une petite barre « Copy / Comment » près du texte, sans prendre le focus ni effacer la
+sélection (Cmd+C et menu du clic droit marchent). Commenter exige un clic sur « Comment », ou le mode Annotate activé volontairement
+(qui garde l'ouverture immédiate). Taper une lettre après une sélection n'ouvre plus de commentaire hors mode Annotate
+(`isTypeToCommentOutsideAnnotate`, `apps/web/src/review-frame/selection-policy.ts`, `tests/client/review-selection-policy.test.ts`).
+
+## Données de page
+
+Les pages interactives publiées par les bots (validation de réponses, formulaires, « consigne pour le bot ») enregistrent
+leurs choix sur le serveur, rattachés à la **page** et non à une version : ils survivent aux nouvelles versions, le bot les lit
+avec un outil au lieu que HP copie et colle un message. Avant, la page utilisait `localStorage`, perdu à chaque version
+(chaque version est servie sur sa propre origine `<jeton>.pages.maia-ia.com`) et illisible par le bot.
+
+### Côté page (hôte de contenu)
+
+| Route (même origine que la page) | Rôle |
+|---|---|
+| `GET /__artifact-data` | Toutes les entrées : `{artifactId, entries: [{key, value, revision, updatedAt, updatedBy: {name, principalId}}]}`. |
+| `GET /__artifact-data/<clé>` | Une entrée `{artifactId, entry}`, ou 404 `ARTIFACT_DATA_NOT_FOUND`. |
+| `PUT /__artifact-data/<clé>` | Corps `{"value": <JSON>}` (`Content-Type: application/json`) ; répond `{artifactId, entry}`. |
+| `DELETE /__artifact-data/<clé>` | 204, même si la clé n'existait pas. |
+| `GET /__artifact-data.js` | Petit script facultatif : `window.artifactData.get/set/list/remove` (promesses, erreurs `ArtifactDataError` avec `status` et `code`). |
+
+Usage en trois lignes :
+
+```html
+<script src="/__artifact-data.js"></script>
+<script>await artifactData.set("reponse-12", {choix: "valider"});</script>
+<script>const saved = await artifactData.get("reponse-12"); /* valeur ou undefined */</script>
+```
+
+| Sujet | Règle |
+|---|---|
+| Authentification | La session de contenu du navigateur (cookie `__Host-artifact_content`, `SameSite=Strict`), ou, dans Review (page dans une iframe sandbox sans origine), le bail `review-…` du nom d'hôte avec CORS ouvert sans cookie. Les droits sont relus en base à chaque requête : propriétaire et administrateur lisent et écrivent ; un invité lit avec `read`, écrit avec `comment` ou `edit` ; sans session (page publique comprise) : 401. Une session qui n'est pas celle d'une personne active (clé de service) : 403. |
+| Origine | Requête avec cookie : `Sec-Fetch-Site` doit valoir `same-origin`, `Origin` (obligatoire en écriture) doit avoir le même hôte que la page, `Content-Type: application/json` en écriture. WHY : `SameSite=Strict` laisse passer les autres pages du même domaine enregistrable, et chaque version a son hôte. |
+| Limites | Clé de 1 à 128 caractères (`A-Za-z0-9_.:@~-`, qui commence par une lettre, un chiffre ou `_`), valeur de 262144 octets de JSON au plus, 500 clés par page, sinon 413 `ARTIFACT_DATA_LIMIT_EXCEEDED` ; clé ou JSON invalide : 422. |
+| Dernier qui écrit gagne | `revision` compte les écritures de la clé ; pas de fusion ni d'écriture conditionnelle. |
+| Durée | Le bail Review (`review-…`) et la session de contenu durent 15 minutes à partir de leur émission ; l'usage ne les prolonge pas (vérifié par horloge simulée). Dans Review, sur un 401 le script demande un nouveau bail à l'onglet Review ouvert (message `artifact-data/lease-request` vers la page parente, relayé par `/review-frame` jusqu'à `review-preview.tsx`, qui rappelle `POST …/preview-leases` avec la session de la personne), adopte le nouveau nom d'hôte et rejoue la requête une seule fois ; une page fermée ne peut plus demander et perd son accès. Refus ou silence de Review (10 s) : `ArtifactDataError` `SESSION_EXPIRED`. Une page ouverte directement sur son hôte (lien brut, ouverte sans `opener`) n'a personne à qui demander : 401 après 15 minutes jusqu'à ce que la personne la rouvre. |
+| Chemin réservé | `/__artifact-data*` n'est jamais servi depuis les fichiers publiés. |
+| Journal | Une ligne `data_set` ou `data_delete` par écriture (supprimer une clé absente n'écrit rien). |
+
+### Côté agents
+
+| Surface | Forme |
+|---|---|
+| HTTP | `GET /api/v1/artifacts/:id/data`, `GET`, `PUT` (`{"value": …}`), `DELETE` sur `/api/v1/artifacts/:id/data/:clé`. L'identifiant de page suffit (`projectId` facultatif). |
+| MCP | `artifact_data_list`, `artifact_data_get`, `artifact_data_set`, `artifact_data_delete` ; `artifact_capabilities.pageData` donne les limites. Les consignes MCP et le skill disent aux agents d'enregistrer les choix avec les données de page, jamais avec `localStorage`. |
+| CLI | `artifactserver data list|get|set|delete <page> [clé] [--json <valeur> | --file <chemin>]`. |
+| Droits | Lecture : `artifact:read` (ou propriétaire, ou invité avec partage). Écriture : propriétaire, clé `comment:write` ou `artifact:manage:any`, invité avec `comment` ou `edit`. Page de projet archivé : lecture seulement. |
+
+Stockage : table `artifact_data (artifact_id, key, value_json, revision, updated_at, updated_by_principal_id, updated_by_name)`,
+**sans colonne de projet**, donc le déplacement d'une page ne touche à rien ; la suppression d'une page efface ses valeurs dans la
+même transaction. SQLite (schéma 16) et PostgreSQL (migration 15 `artifact_data`, qui autorise aussi `data_set` et `data_delete`
+dans `actions`). D1 (Cloudflare) refuse explicitement, comme pour le partage.
+
+CSP : l'hôte de contenu n'envoie aucune politique de sécurité de contenu sur les fichiers des pages (inchangé) ; les réponses de
+l'API de page portent `Content-Security-Policy: default-src 'none'`. Dans Review, la page tourne sous la politique de
+`/review-frame` (inchangée), dont `connect-src` autorise déjà les hôtes de contenu et leurs baux.
+
 ## Vérifications
 
 Faites sur le Mac : `pnpm typecheck`, `pnpm lint`, `pnpm build`, `pnpm test` (voir `project/evidence/local-foundation.json`),
-`conformance:validate`, `conformance:tests`.
-Non faites : `pnpm verify:iteration` et tout ce qui exige Docker (compose, image OCI, Helm, Postgres),
-et les scénarios Playwright (`pnpm test:web`).
+`conformance:validate`, `conformance:tests`. Pour les données de page : `tests/conformance/artifact-page-data.test.ts` (API de page,
+droits, origine, limites, déplacement, suppression, bail Review, script), les outils MCP dans `tests/conformance/mcp-modern-http.test.ts`
+et `tests/cli/data-cli.test.ts`. La migration PostgreSQL 15 et les écritures PostgreSQL ont été rejouées sur PGlite (moteur Postgres réel
+embarqué, hors dépôt) ; `moveArtifact` lui-même ne passe pas sur PGlite dans ce montage (« prepared statement already exists », avec ou
+sans ce changement), le maintien des données au déplacement a donc été vérifié en SQL équivalent.
+Non faites : `pnpm verify:iteration` et tout ce qui exige Docker (compose, image OCI, Helm, Postgres réel),
+et les scénarios Playwright (`pnpm test:web`). Le script de page n'a pas été exécuté dans un vrai navigateur (un contexte `vm` avec un
+`fetch` simulé le couvre), ni l'affichage dans Review.

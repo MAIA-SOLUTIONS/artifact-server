@@ -22,6 +22,17 @@ body {
 }
 
 /*
+ * WHY: the library colors comment marks with the theme's --accent, and the
+ * shell's accent is the same neutral as --popover, so the toolbar's Comment
+ * icon was drawn in the toolbar's own color. The library asks neutral themes
+ * to override --annotation-comment; mixing the primary with the text color
+ * stays legible on the popover in dark and light themes alike.
+ */
+:root:root {
+  --annotation-comment: color-mix(in oklch, var(--primary) 55%, var(--foreground));
+}
+
+/*
  * Image attachments are not part of an artifact comment: the thread body is
  * the only field the API stores. HtmlViewer hard-codes the composer's
  * attachment affordance, so it is suppressed here.

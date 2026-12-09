@@ -297,6 +297,21 @@ function HtmlPreview({
         onAnnotateModeChange(message.active);
         return;
       }
+      if (message.type === "as-review-lease-request") {
+        // WHY: the lease in the page's host name expires and the server never extends it; this tab holds the session that can issue a new one, so a page that is still open asks here and a closed one cannot.
+        void (async () => {
+          try {
+            const lease = await api.previewLease(projectId, artifactId, version.version.id);
+            if (lease.versionId !== version.version.id) {
+              throw new Error("The preview lease resolved a different version.");
+            }
+            postToFrame({baseUrl: lease.baseUrl, type: "as-review-lease", v: reviewProtocolVersion});
+          } catch {
+            postToFrame({type: "as-review-lease-failed", v: reviewProtocolVersion});
+          }
+        })();
+        return;
+      }
       void (async () => {
         const saved = await onSubmitAnnotation(message.body, message.anchor, entry.path);
         if (!saved) {
@@ -312,12 +327,15 @@ function HtmlPreview({
     return () => window.removeEventListener("message", onMessage);
   }, [
     annotations,
+    artifactId,
     entry.path,
     onAnnotateModeChange,
     onSelectAnnotation,
     onSubmitAnnotation,
     onUnanchoredChange,
     postToFrame,
+    projectId,
+    version.version.id,
   ]);
 
   useEffect(() => {

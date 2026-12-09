@@ -227,11 +227,15 @@ export async function fetchVersion(
   versionUrl: string,
   method = "GET",
   headers?: HeadersInit,
+  payload?: string,
 ): Promise<Response> {
   const target = new URL(versionUrl);
   const requestHeaders = ["Host", `${target.hostname}:${server.port}`];
   for (const [name, value] of new Headers(headers)) {
     requestHeaders.push(name, value);
+  }
+  if (payload !== undefined) {
+    requestHeaders.push("Content-Length", String(Buffer.byteLength(payload)));
   }
   return new Promise<Response>((resolve, reject) => {
     const outgoing = request(
@@ -270,7 +274,7 @@ export async function fetchVersion(
       },
     );
     outgoing.on("error", reject);
-    outgoing.end();
+    outgoing.end(payload);
   });
 }
 

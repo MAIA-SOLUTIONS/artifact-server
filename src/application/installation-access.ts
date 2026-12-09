@@ -269,6 +269,10 @@ export interface InstallationAccessOperations {
   readonly findMemberByEmailAddress: (
     email: string,
   ) => Effect.Effect<InstallationMember | null, IdentityConflict | IdentityRepositoryFailure>;
+  /** The person behind a content session, or null when no active member holds that id. */
+  readonly findActiveMemberPrincipal: (
+    memberId: string,
+  ) => Effect.Effect<Principal | null, IdentityRepositoryFailure>;
   readonly authenticateExternalIdentity: (
     identity: ExternalIdentity,
   ) => Effect.Effect<
@@ -608,6 +612,18 @@ function makeInstallationAccessService(
     "InstallationAccessService.authenticateExternalIdentity",
   )(function*(identity: ExternalIdentity) {
     return humanPrincipal(yield* resolveExternalMember(identity));
+  });
+
+  const findActiveMemberPrincipal = Effect.fn(
+    "InstallationAccessService.findActiveMemberPrincipal",
+  )(function*(memberId: string) {
+    const member = yield* dependencies.repository.findMember(
+      dependencies.installationId,
+      memberId,
+    );
+    return member === null || member.status !== memberStatuses.active
+      ? null
+      : humanPrincipal(member);
   });
 
   const authenticateExternalSubject = Effect.fn(
@@ -974,6 +990,7 @@ function makeInstallationAccessService(
     authenticateExternalIdentity,
     authenticateExternalSubject,
     authenticateManagedApiKey,
+    findActiveMemberPrincipal,
     authenticateSession,
     completeExternalIdentity,
     activateMember,

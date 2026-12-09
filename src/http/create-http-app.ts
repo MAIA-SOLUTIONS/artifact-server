@@ -17,6 +17,7 @@ import {
   runApplicationEffect,
 } from "../application/application-runtime.js";
 import { StagedUploadService } from "../application/staged-upload.js";
+import {ArtifactDataService} from "../application/artifact-data.js";
 import {
   ArtifactSharingService,
   normalizeShareEmail,
@@ -79,6 +80,7 @@ import {
   CapabilityUnavailable,
   ContentBootstrapRejected,
   errorCodes,
+  InvalidArtifactData,
   InvalidPagination,
   isArtifactServerFailure,
   VersionNotFound,
@@ -146,6 +148,7 @@ import {
 import {createMcpHttpAdapter} from "../mcp/create-mcp-http-adapter.js";
 import {
   artifactBrowserUrl,
+  artifactLatestReviewUrl,
   artifactReviewUrl,
   contentBootstrapBrowserUrl,
   previewLeaseBrowserUrl,
@@ -153,6 +156,18 @@ import {
   versionFileBrowserUrl,
 } from "./artifact-http-links.js";
 import {artifactServerFailureResponse} from "./artifact-http-failure.js";
+import {
+  artifactDataEntryResponse,
+  pageDataFailureResponse,
+  pageDataHeaders,
+  pageDataPreflightResponse,
+  pageDataScriptResponse,
+  type PageDataRoute,
+  parsePageDataRoute,
+  parseValueEnvelope,
+  readBoundedPageDataBody,
+  requireSamePageOrigin,
+} from "./page-data.js";
 import {attachmentContentDisposition} from "./content-disposition.js";
 import {observeHttpRequest} from "../observability/application-observability.js";
 import {
@@ -262,6 +277,10 @@ const changeAccessSchema = z.object({
   accessSetting: accessSettingSchema,
   expectedCurrentVersionId: z.string().min(1).max(200),
 });
+const moveArtifactSchema = z.object({
+  expectedCurrentVersionId: z.string().min(1).max(200),
+  projectId: projectIdSchema,
+}).strict();
 const changeTagsSchema = z.object({
   expectedCurrentVersionId: z.string().min(1).max(200),
   tags: artifactTagsSchema,
@@ -724,6 +743,16 @@ export function createHttpApp(
       dependencies.contentDomain,
     );
     if (contentToken !== null) {
+      const pageDataRoute = parsePageDataRoute(requestUrl.pathname);
+      if (pageDataRoute !== null) {
+        return servePageData(
+          context,
+          requestUrl,
+          contentToken,
+          pageDataRoute,
+          dependencies,
+        );
+      }
       if (isPreviewLeaseToken(contentToken)) {
         return servePreviewLeaseContent(
           context,
@@ -1751,6 +1780,80 @@ export function createHttpApp(
     });
   });
 
+  app.get("/api/v1/artifacts/:artifactId/data", async (context) => {
+    const entries = await runHttpApplicationEffect(
+      context,
+      dependencies,
+      ArtifactDataService.use((data) =>
+        data.list({
+          artifactId: context.req.param("artifactId"),
+          principal: context.get("principal"),
+          projectId: requestedProjectId(context),
+        })
+      ),
+    );
+    return context.json({
+      artifactId: context.req.param("artifactId"),
+      entries: entries.map(artifactDataEntryResponse),
+    });
+  });
+
+  app.get("/api/v1/artifacts/:artifactId/data/:key", async (context) => {
+    const entry = await runHttpApplicationEffect(
+      context,
+      dependencies,
+      ArtifactDataService.use((data) =>
+        data.get({
+          artifactId: context.req.param("artifactId"),
+          key: context.req.param("key"),
+          principal: context.get("principal"),
+          projectId: requestedProjectId(context),
+        })
+      ),
+    );
+    return context.json({
+      artifactId: context.req.param("artifactId"),
+      entry: artifactDataEntryResponse(entry),
+    });
+  });
+
+  app.put("/api/v1/artifacts/:artifactId/data/:key", async (context) => {
+    const value = parseValueEnvelope(await readBoundedPageDataBody(context.req.raw));
+    const entry = await runHttpApplicationEffect(
+      context,
+      dependencies,
+      ArtifactDataService.use((data) =>
+        data.set({
+          artifactId: context.req.param("artifactId"),
+          key: context.req.param("key"),
+          principal: context.get("principal"),
+          projectId: requestedProjectId(context),
+          value,
+        })
+      ),
+    );
+    return context.json({
+      artifactId: context.req.param("artifactId"),
+      entry: artifactDataEntryResponse(entry),
+    });
+  });
+
+  app.delete("/api/v1/artifacts/:artifactId/data/:key", async (context) => {
+    await runHttpApplicationEffect(
+      context,
+      dependencies,
+      ArtifactDataService.use((data) =>
+        data.remove({
+          artifactId: context.req.param("artifactId"),
+          key: context.req.param("key"),
+          principal: context.get("principal"),
+          projectId: requestedProjectId(context),
+        })
+      ),
+    );
+    return context.body(null, 204);
+  });
+
   app.get("/api/v1/artifacts/:artifactId/shares", async (context) => {
     const shares = await runHttpApplicationEffect(
       context,
@@ -2293,6 +2396,51 @@ export function createHttpApp(
     },
   );
 
+  app.post(
+    "/api/v1/artifacts/:artifactId/move",
+    boundedJsonBody,
+    async (context) => {
+      const body = moveArtifactSchema.parse(await context.req.json());
+      const idempotencyKey = context.req.header("idempotency-key");
+      const state = await runHttpApplicationEffect(
+        context,
+        dependencies,
+        ArtifactManagementService.use((management) =>
+          management.moveArtifact({
+            artifactId: context.req.param("artifactId"),
+            expectedCurrentVersionId: body.expectedCurrentVersionId,
+            idempotencyKey: idempotencyKey ?? null,
+            principal: context.get("principal"),
+            targetProjectId: body.projectId,
+          })
+        ),
+      );
+      const requestUrl = responseApplicationUrl(context, dependencies);
+      const response = artifactStateResponse(
+        requestUrl,
+        dependencies.contentDomain,
+        state,
+      );
+      return context.json({
+        ...response,
+        links: {
+          ...response.links,
+          latestReview: artifactLatestReviewUrl(
+            requestUrl,
+            state.artifact.projectId,
+            state.artifact.id,
+          ),
+          review: artifactReviewUrl(
+            requestUrl,
+            state.artifact.projectId,
+            state.artifact.id,
+            state.version.id,
+          ),
+        },
+      });
+    },
+  );
+
   app.delete(
     "/api/v1/artifacts/:artifactId",
     boundedJsonBody,
@@ -2626,13 +2774,40 @@ export function createHttpApp(
   });
 
   app.get("/artifacts/:artifactId", async (context) => {
-    const current = await runHttpApplicationEffect(
-      context,
-      dependencies,
-      ContentAccessService.use((contentAccess) =>
-        contentAccess.resolvePublicArtifact(context.req.param("artifactId"))
-      ),
-    );
+    const artifactId = context.req.param("artifactId");
+    let current: PublishedVersion;
+    try {
+      current = await runHttpApplicationEffect(
+        context,
+        dependencies,
+        ContentAccessService.use((contentAccess) =>
+          contentAccess.resolvePublicArtifact(artifactId)
+        ),
+      );
+    } catch (failure) {
+      // WHY: a private artifact has no public stable link; a signed-in reader is sent to Review on the newest version instead of an error body.
+      if (
+        failure instanceof Error
+        && isArtifactServerFailure(failure)
+        && failure._tag === "ContentSessionRequired"
+        && await hasApplicationSession(context, dependencies)
+      ) {
+        const projectId = await runHttpApplicationEffect(
+          context,
+          dependencies,
+          ContentAccessService.use((contentAccess) =>
+            contentAccess.locateArtifactProject(artifactId)
+          ),
+        );
+        const review = new URL(artifactLatestReviewUrl(
+          responseApplicationUrl(context, dependencies),
+          projectId,
+          artifactId,
+        ));
+        return context.redirect(`${review.pathname}${review.search}`, 302);
+      }
+      throw failure;
+    }
     const versionUrl = versionBrowserUrl(
       responseApplicationUrl(context, dependencies),
       dependencies.contentDomain,
@@ -2978,6 +3153,7 @@ interface PublishResponse {
   readonly artifact: PublishedVersion["artifact"];
   readonly links: {
     readonly artifact: string;
+    readonly latestReview: string;
     readonly review: string;
     readonly version: string;
   };
@@ -3029,6 +3205,11 @@ function publishResponse(
     artifact: published.artifact,
     links: {
       artifact: artifactUrl,
+      latestReview: artifactLatestReviewUrl(
+        requestUrl,
+        published.artifact.projectId,
+        published.artifact.id,
+      ),
       review: reviewUrl,
       version: versionUrl,
     },
@@ -3106,6 +3287,11 @@ function artifactDetailsResponse(
     current: artifactVersionResponse(requestUrl, contentDomain, details.current),
     links: {
       artifact: artifactBrowserUrl(requestUrl, details.artifact.id),
+      latestReview: artifactLatestReviewUrl(
+        requestUrl,
+        details.artifact.projectId,
+        details.artifact.id,
+      ),
       management: new URL(
         `/api/v1/artifacts/${details.artifact.id}`,
         requestUrl,
@@ -3621,6 +3807,140 @@ function liveContentHeaders(
     "X-Content-Type-Options": "nosniff",
     "X-Robots-Tag": "noindex, nofollow",
   });
+}
+
+/**
+ * Serve the data a page saves about itself. The page reaches it from its own
+ * origin with the content session the browser already holds, or, inside
+ * Review, through the lease in its host name. The data belongs to the artifact
+ * and not to the version, so it survives every new version.
+ */
+async function servePageData(
+  context: Context<HttpEnvironment>,
+  requestUrl: URL,
+  contentToken: string,
+  route: PageDataRoute,
+  dependencies: HttpAppDependencies,
+): Promise<Response> {
+  const method = context.req.method;
+  const lease = isPreviewLeaseToken(contentToken);
+  if (route.kind === "script") {
+    if (method !== "GET" && method !== "HEAD") {
+      return Response.json(
+        {error: {code: errorCodes.methodNotAllowed, message: "Only GET and HEAD are supported."}},
+        {status: 405, headers: {Allow: "GET, HEAD"}},
+      );
+    }
+    return pageDataScriptResponse(method, context.req.header("if-none-match"), lease);
+  }
+  const headers = pageDataHeaders(lease);
+  try {
+    if (isLiveContentToken(contentToken)) {
+      return Response.json(
+        {error: {code: errorCodes.artifactNotFound, message: "A live view has no page data."}},
+        {headers, status: 404},
+      );
+    }
+    if (method === "OPTIONS" && lease) return pageDataPreflightResponse();
+    const allowed = route.kind === "list" ? "GET" : "GET, PUT, DELETE";
+    if (!allowed.split(", ").includes(method)) {
+      headers.set("Allow", allowed);
+      return Response.json(
+        {error: {code: errorCodes.methodNotAllowed, message: `Only ${allowed} are supported.`}},
+        {headers, status: 405},
+      );
+    }
+    if (!lease) {
+      requireSamePageOrigin(
+        requestUrl,
+        {
+          origin: context.req.header("origin"),
+          secFetchSite: context.req.header("sec-fetch-site"),
+        },
+        method,
+      );
+    }
+    const session = await runHttpApplicationEffect(
+      context,
+      dependencies,
+      ContentAccessService.use((contentAccess) =>
+        contentAccess.authorizeContentSession(
+          lease
+            ? {kind: "lease", token: Redacted.make(contentToken, {label: "preview-lease-token"})}
+            : {
+              contentToken,
+              kind: "version",
+              sessionToken: contentSessionToken(context.req.header("cookie")),
+            },
+        )
+      ),
+    );
+    const principal = await runHttpApplicationEffect(
+      context,
+      dependencies,
+      InstallationAccessService.use((access) =>
+        access.findActiveMemberPrincipal(session.principalId)
+      ),
+    );
+    if (principal === null) {
+      throw new AuthorizationDenied({
+        message: "Page data is kept for signed-in people; this session does not belong to one.",
+      });
+    }
+    const target = {artifactId: session.artifactId, principal, projectId: null};
+    if (route.kind === "list") {
+      const entries = await runHttpApplicationEffect(
+        context,
+        dependencies,
+        ArtifactDataService.use((data) => data.list(target)),
+      );
+      return Response.json(
+        {artifactId: session.artifactId, entries: entries.map(artifactDataEntryResponse)},
+        {headers},
+      );
+    }
+    const keyed = {...target, key: route.key};
+    if (method === "GET") {
+      const entry = await runHttpApplicationEffect(
+        context,
+        dependencies,
+        ArtifactDataService.use((data) => data.get(keyed)),
+      );
+      return Response.json(
+        {artifactId: session.artifactId, entry: artifactDataEntryResponse(entry)},
+        {headers},
+      );
+    }
+    if (method === "DELETE") {
+      await runHttpApplicationEffect(
+        context,
+        dependencies,
+        ArtifactDataService.use((data) => data.remove(keyed)),
+      );
+      return new Response(null, {headers, status: 204});
+    }
+    if (
+      context.req.header("content-type")?.toLowerCase().startsWith("application/json") !== true
+    ) {
+      throw new InvalidArtifactData({message: "The Content-Type of a write is application/json."});
+    }
+    const value = parseValueEnvelope(await readBoundedPageDataBody(context.req.raw));
+    const entry = await runHttpApplicationEffect(
+      context,
+      dependencies,
+      ArtifactDataService.use((data) => data.set({...keyed, value})),
+    );
+    return Response.json(
+      {artifactId: session.artifactId, entry: artifactDataEntryResponse(entry)},
+      {headers},
+    );
+  } catch (error) {
+    if (error instanceof Error) {
+      const failure = pageDataFailureResponse(error, headers);
+      if (failure !== null) return failure;
+    }
+    throw error;
+  }
 }
 
 async function serveVersionContent(
@@ -4285,6 +4605,30 @@ function redirectWithRequestQuery(
 ): Response {
   const requestUrl = new URL(context.req.url);
   return context.redirect(`${pathname}${requestUrl.search}`, 308);
+}
+
+async function hasApplicationSession(
+  context: Context<HttpEnvironment>,
+  dependencies: HttpAppDependencies,
+): Promise<boolean> {
+  const token = sessionTokenSchema.safeParse(
+    getCookie(context, applicationCookieNames(dependencies).session),
+  );
+  if (!token.success) return false;
+  try {
+    await runHttpApplicationEffect(
+      context,
+      dependencies,
+      AuthenticationService.use((authentication) =>
+        authentication.authenticateApplicationSession(
+          Redacted.make(token.data, {label: "application-session"}),
+        )
+      ),
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function redirectToReview(

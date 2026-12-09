@@ -6,6 +6,7 @@ import {
   AuthorizationService,
 } from "./authorization.js";
 import {
+  ArtifactNotFound,
   type ArtifactRepositoryFailure,
   type AuthorizationDenied,
   InvalidProjectName,
@@ -49,8 +50,17 @@ export interface RenameProjectCommand extends ReadProjectCommand {
   readonly name: string;
 }
 
+/** Input for finding the project that holds one artifact, from the artifact identifier alone. */
+export interface LocateArtifactProjectCommand {
+  readonly artifactId: string;
+  readonly principal: Principal;
+}
+
 /** Persistence required by project lifecycle operations. */
 export interface ProjectManagementRepository {
+  readonly findArtifactProjectId: (
+    artifactId: string,
+  ) => Effect.Effect<string | null, ArtifactRepositoryFailure>;
   readonly createProject: (
     command: CreateProject,
   ) => Effect.Effect<ProjectRecord, ProjectConflict | ArtifactRepositoryFailure>;
@@ -82,6 +92,7 @@ export interface ProjectManagementDependencies {
 
 /** Expected failures produced by project lifecycle operations. */
 export type ProjectManagementFailure =
+  | ArtifactNotFound
   | ArtifactRepositoryFailure
   | AuthorizationDenied
   | InvalidProjectName
@@ -106,6 +117,9 @@ interface ProjectManagementOperations {
   readonly renameProject: (
     command: RenameProjectCommand,
   ) => Effect.Effect<ProjectRecord, ProjectManagementFailure>;
+  readonly locateArtifactProject: (
+    command: LocateArtifactProjectCommand,
+  ) => Effect.Effect<string, ProjectManagementFailure>;
   readonly resolveActiveProject: (
     command: ResolveActiveProjectCommand,
   ) => Effect.Effect<ProjectRecord, ProjectManagementFailure>;
@@ -254,7 +268,22 @@ function makeProjectManagementService(
     return yield* setProjectArchive(command, null);
   });
 
+  const locateArtifactProject = Effect.fn(
+    "ProjectManagementService.locateArtifactProject",
+  )(function*(command: LocateArtifactProjectCommand) {
+    // WHY: the same access check as naming the project, so a caller refused today is still refused.
+    yield* authorization.requireProjectAccess(command.principal);
+    const projectId = yield* dependencies.repository.findArtifactProjectId(
+      command.artifactId,
+    );
+    if (projectId === null) {
+      return yield* new ArtifactNotFound({message: "The artifact does not exist."});
+    }
+    return projectId;
+  });
+
   return ProjectManagementService.of({
+    locateArtifactProject,
     archiveProject,
     createProject,
     getProject,

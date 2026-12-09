@@ -23,6 +23,26 @@ export function artifactReviewUrl(
   return reviewUrl.toString();
 }
 
+/**
+ * Build the review URL that always opens the artifact's newest version.
+ * WHY: it carries no `version` parameter, so a reload or a bookmark follows
+ * later publications; `/artifacts/<id>` cannot serve this purpose because it
+ * only answers for public artifacts.
+ */
+export function artifactLatestReviewUrl(
+  applicationUrl: URL,
+  projectId: string,
+  artifactId: string,
+): string {
+  const reviewUrl = new URL("/review", applicationUrl);
+  reviewUrl.search = new URLSearchParams({
+    artifact: artifactId,
+    project: projectId,
+    view: "focus",
+  }).toString();
+  return reviewUrl.toString();
+}
+
 /** Build the browser origin for one exact immutable version. */
 export function versionBrowserUrl(
   applicationUrl: URL,

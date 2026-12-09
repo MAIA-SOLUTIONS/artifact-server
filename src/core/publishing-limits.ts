@@ -45,3 +45,12 @@ export const agentActivityBeaconTtlMilliseconds = 60 * 1_000;
 
 /** Retention for registered-agent rows whose claim polling stopped. */
 export const registeredAgentRetentionMilliseconds = 7 * 24 * 60 * 60 * 1_000;
+
+/** Maximum serialized JSON bytes of one page-data value. */
+export const maximumArtifactDataValueBytes = 256 * 1_024;
+
+/** Maximum page-data keys one artifact holds. */
+export const maximumArtifactDataKeys = 500;
+
+/** Maximum characters of one page-data key. */
+export const maximumArtifactDataKeyCharacters = 128;

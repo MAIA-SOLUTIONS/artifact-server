@@ -25,6 +25,7 @@ const linkedPublicationSchema = z.object({
   artifact: z.object({id: z.string().min(1)}).loose(),
   links: z.object({
     artifact: z.string().min(1),
+    latestReview: z.string().min(1),
     live: z.string().min(1),
     review: z.string().min(1),
     version: z.string().min(1),

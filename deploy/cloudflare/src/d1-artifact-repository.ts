@@ -1483,6 +1483,12 @@ export function createD1ArtifactRepository(
     listShareCounts: () => Promise.reject(sharingUnsupported()),
     revokeContentAccess: () => Promise.reject(sharingUnsupported()),
     upsertArtifactShare: () => Promise.reject(sharingUnsupported()),
+    moveArtifact: () => Promise.reject(moveUnsupported()),
+    // WHY: page data is built for the SQLite and Postgres stores only; a Worker deployment must fail loudly instead of pretending to save.
+    deleteArtifactData: () => Promise.reject(artifactDataUnsupported()),
+    findArtifactData: () => Promise.reject(artifactDataUnsupported()),
+    listArtifactData: () => Promise.reject(artifactDataUnsupported()),
+    upsertArtifactData: () => Promise.reject(artifactDataUnsupported()),
 
     createProject: async (command: CreateProject) => {
       if (command.installationId !== installationId) {
@@ -1506,6 +1512,12 @@ export function createD1ArtifactRepository(
         throw cause;
       }
       return readProject(command.id);
+    },
+    findArtifactProjectId: async (artifactId: string) => {
+      const row = await database.prepare(
+        "SELECT project_id AS projectId FROM artifacts WHERE installation_id = ? AND id = ?",
+      ).bind(installationId, artifactId).first<{projectId: string}>();
+      return row === null ? null : row.projectId;
     },
     findProject: readProjectOrNull,
     listProjects: async () => {
@@ -4298,6 +4310,14 @@ function pageResult<Item extends {readonly createdAt: string; readonly id: strin
   };
 }
 
+function moveUnsupported(): Error {
+  return new Error("Moving an artifact to another project is not available on the Cloudflare D1 deployment.");
+}
+
 function sharingUnsupported(): Error {
   return new Error("Sharing an artifact with a person is not available on the Cloudflare D1 deployment.");
+}
+
+function artifactDataUnsupported(): Error {
+  return new Error("Page data saved on the server is not available on the Cloudflare D1 deployment.");
 }

@@ -98,6 +98,8 @@ const publishResponseSchema = Schema.Struct({
   artifact: artifactSchema,
   links: Schema.Struct({
     artifact: Schema.URLFromString,
+    // WHY: optional so the client still reads publications from servers that predate the latest-version link.
+    latestReview: Schema.optionalKey(Schema.URLFromString),
     review: Schema.URLFromString,
     version: Schema.URLFromString,
   }),
