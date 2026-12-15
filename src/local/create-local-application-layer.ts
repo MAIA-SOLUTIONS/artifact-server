@@ -136,7 +136,10 @@ import type {
   StagingStore,
 } from "../core/ports.js";
 import type {IdentityRepository} from "../core/identity-ports.js";
-import type {ExternalIdentityAdmissionPolicy} from "../core/installation-identity.js";
+import {
+  defaultApplicationSessionLifetimeMilliseconds,
+  type ExternalIdentityAdmissionPolicy,
+} from "../core/installation-identity.js";
 import type { ManifestEntry } from "../core/model.js";
 import {randomBase64Url} from "../core/random.js";
 import {uploadGrantPrefix} from "../core/upload-grant.js";
@@ -156,6 +159,8 @@ import type {
 /** Concrete Node adapters reused by the Effect application layer. */
 export interface ApplicationAdapters {
   readonly apiToken: Redacted.Redacted | null;
+  /** Browser session lifetime; omitted keeps the installation default. */
+  readonly applicationSessionLifetimeMilliseconds?: number;
   readonly blobs: BlobStore;
   readonly bootstrapAdministratorEmail: string;
   readonly externalIdentityAdmissionPolicy?: ExternalIdentityAdmissionPolicy;
@@ -1053,7 +1058,9 @@ export function createApplicationLayer(
       digest: digestIdentitySecret,
       issue: () => randomBase64Url(32),
     },
-    sessionLifetimeMilliseconds: 12 * 60 * 60 * 1_000,
+    sessionLifetimeMilliseconds:
+      adapters.applicationSessionLifetimeMilliseconds ??
+        defaultApplicationSessionLifetimeMilliseconds,
   };
   if (adapters.externalIdentityAdmissionPolicy !== undefined) {
     Object.assign(identityDependencies, {externalIdentityAdmissionPolicy: adapters.externalIdentityAdmissionPolicy});

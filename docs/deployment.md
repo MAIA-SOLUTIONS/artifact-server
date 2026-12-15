@@ -53,6 +53,19 @@ jamais poser de cookie `Domain=` sur le domaine partagé, garder les cookies d'a
 des autres applications en `__Host-` et `SameSite=Strict`, et exiger `Origin` et un jeton
 CSRF sur leurs mutations. Avec un domaine enregistrable distinct, aucun de ces points ne se pose.
 
+## Durée de la session du navigateur (option Maia)
+
+Une personne connectée le reste pendant `ARTIFACT_SERVER_SESSION_LIFETIME_HOURS` heures,
+puis le serveur la renvoie vers le fournisseur d'identité. La valeur est un nombre entier
+d'heures de 1 à 8760 (un an) ; absente ou vide, elle vaut 12, le comportement d'origine ;
+toute autre valeur fait échouer le démarrage. Elle n'est lue qu'au démarrage et ne
+s'applique qu'aux connexions faites ensuite : une session déjà ouverte garde sa date de fin.
+
+La durée est fixée à la connexion, elle n'est pas prolongée par l'usage. Elle ne change pas
+les contrôles d'accès : les droits sont relus à chaque requête, et désactiver une personne
+ou retirer un partage reste immédiat. Les sessions de contenu (hôtes de pages) restent
+limitées à 15 minutes.
+
 ## Select storage
 
 Compact Compose uses one SQLite database and one file volume. Run only one application process with this data layer.

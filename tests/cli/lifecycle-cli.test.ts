@@ -175,6 +175,25 @@ describe("Artifact Server lifecycle CLI", () => {
         port: "8787",
       }));
       expect(sameSiteAllowed.contentDomain).toBe("pages.example.com");
+      expect(sameSiteAllowed.applicationSessionLifetimeMilliseconds)
+        .toBe(12 * 60 * 60 * 1_000);
+      const longSession = await Effect.runPromise(parseCompactRuntimeConfiguration({
+        dataDirectory,
+        environment: {...environment, ARTIFACT_SERVER_SESSION_LIFETIME_HOURS: "720"},
+        hostname: "127.0.0.1",
+        port: "8787",
+      }));
+      expect(longSession.applicationSessionLifetimeMilliseconds)
+        .toBe(30 * 24 * 60 * 60 * 1_000);
+      await expect(Effect.runPromise(parseCompactRuntimeConfiguration({
+        dataDirectory,
+        environment: {...environment, ARTIFACT_SERVER_SESSION_LIFETIME_HOURS: "0"},
+        hostname: "127.0.0.1",
+        port: "8787",
+      }))).rejects.toMatchObject({
+        field: "ARTIFACT_SERVER_SESSION_LIFETIME_HOURS",
+        reason: "invalid_value",
+      });
       await expect(Effect.runPromise(parseCompactRuntimeConfiguration({
         dataDirectory,
         environment: {
@@ -672,6 +691,30 @@ describe("Artifact Server lifecycle CLI", () => {
         field: "ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT",
         reason: "invalid_value",
       });
+  });
+
+  test("external storage: the browser session lifetime is a bounded whole number of hours", async () => {
+    const environment = externalConfigurationEnvironment();
+    const twelveHours = 12 * 60 * 60 * 1_000;
+    expect((await parseExternal(environment)).applicationSessionLifetimeMilliseconds)
+      .toBe(twelveHours);
+    expect((await parseExternal({...environment, ARTIFACT_SERVER_SESSION_LIFETIME_HOURS: ""}))
+      .applicationSessionLifetimeMilliseconds).toBe(twelveHours);
+    expect((await parseExternal({...environment, ARTIFACT_SERVER_SESSION_LIFETIME_HOURS: "1"}))
+      .applicationSessionLifetimeMilliseconds).toBe(60 * 60 * 1_000);
+    expect((await parseExternal({...environment, ARTIFACT_SERVER_SESSION_LIFETIME_HOURS: "720"}))
+      .applicationSessionLifetimeMilliseconds).toBe(30 * 24 * 60 * 60 * 1_000);
+    expect((await parseExternal({...environment, ARTIFACT_SERVER_SESSION_LIFETIME_HOURS: "8760"}))
+      .applicationSessionLifetimeMilliseconds).toBe(365 * 24 * 60 * 60 * 1_000);
+    await Promise.all(["0", "-1", "1.5", "8761", "30d", " "].map(async (refused) => {
+      await expect(parseExternal({
+        ...environment,
+        ARTIFACT_SERVER_SESSION_LIFETIME_HOURS: refused,
+      })).rejects.toMatchObject({
+        field: "ARTIFACT_SERVER_SESSION_LIFETIME_HOURS",
+        reason: "invalid_value",
+      });
+    }));
   });
 });
 

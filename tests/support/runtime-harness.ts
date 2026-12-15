@@ -84,6 +84,7 @@ export async function startTestServer(
   installation: TestInstallation,
   options: {
     readonly applicationOrigin?: string;
+    readonly applicationSessionLifetimeMilliseconds?: number;
     readonly bootstrapAdministratorEmail?: string;
     readonly browserAccess?: BrowserAccess;
     readonly contentDomain?: string;
@@ -128,6 +129,13 @@ export async function startTestServer(
   }
   if (options.applicationOrigin !== undefined) {
     config = {...config, applicationOrigin: options.applicationOrigin};
+  }
+  if (options.applicationSessionLifetimeMilliseconds !== undefined) {
+    config = {
+      ...config,
+      applicationSessionLifetimeMilliseconds:
+        options.applicationSessionLifetimeMilliseconds,
+    };
   }
   if (options.clock !== undefined) {
     config = {...config, clock: options.clock};

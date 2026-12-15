@@ -36,6 +36,13 @@ ces PR avec d'autres numéros, il faudra réaligner.
   est gardé dans le navigateur (clé `artifact-review-html-mode`, `annotate` ou `interact`, absente tant que
   personne n'a choisi). Les scénarios Playwright démarrent en Annotate via `startBrowserFixture`
   (option `annotateByDefault`) ; `tests/browser/review-default-interact.spec.ts` vérifie le nouveau défaut.
+- **Durée de la session du navigateur : réglage.** `ARTIFACT_SERVER_SESSION_LIFETIME_HOURS` (nombre entier d'heures,
+  1 à 8760 ; absent = 12, comportement d'origine) fixe combien de temps une personne reste connectée avant d'être
+  renvoyée vers le fournisseur d'identité (`src/lifecycle/runtime-configuration.ts`, modes compact et stockage externe ;
+  la valeur par défaut est dans `src/core/installation-identity.ts`). L'amont écrit 12 heures en dur, ce qui impose
+  de se reconnecter deux fois par jour. Pour Maia : `720` (30 jours). Variable passée par les fichiers `packaging/compose/` ;
+  voir `docs/deployment.md` (section « Durée de la session du navigateur »). Non ajoutée aux déploiements Helm,
+  Cloudflare, AWS et GCP (non utilisés par Maia).
 - **Contenu du même site : option explicite.** `ARTIFACT_SERVER_ALLOW_SAME_SITE_CONTENT=true` (défaut `false`,
   comportement d'origine) désactive seulement la comparaison des domaines enregistrables entre l'origine et le
   domaine de contenu (`src/lifecycle/runtime-configuration.ts`, modes compact et stockage externe, variable

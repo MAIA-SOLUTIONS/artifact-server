@@ -656,6 +656,43 @@ describe("installation identity and access", () => {
     expect(await sessionStatus(expiring.header)).toBe(401);
   });
 
+  test("a configured browser session lifetime replaces the 12-hour default", async () => {
+    await server.stop();
+    const thirtyDays = 30 * 24 * 60 * 60 * 1_000;
+    server = await startTestServer(installation, {
+      applicationSessionLifetimeMilliseconds: thirtyDays,
+      clock,
+    });
+    const signedInAt = clock.now().getTime();
+    const token = await issueLocalBrowserLogin(server, installation);
+    const login = await fetch(
+      `${server.baseUrl}/auth/local?token=${token}`,
+      {redirect: "manual"},
+    );
+    expect(login.status).toBe(303);
+    const setCookies = login.headers.getSetCookie();
+    const cookieExpiries = setCookies.map((cookie) =>
+      new Date(/;\s*expires=([^;]+)/iu.exec(cookie)?.[1] ?? "").getTime()
+    );
+    expect(cookieExpiries).toHaveLength(2);
+    for (const expiry of cookieExpiries) {
+      // Cookie dates carry whole seconds.
+      expect(Math.abs(expiry - (signedInAt + thirtyDays))).toBeLessThan(1_000);
+    }
+    const cookies = applicationCookies(setCookies);
+    const sessionStatus = async (): Promise<number> =>
+      (await fetch(`${server.baseUrl}/api/v1/session`, {
+        headers: {Cookie: cookies.header},
+      })).status;
+
+    clock.advance(12 * 60 * 60 * 1_000 + 60_000);
+    expect(await sessionStatus()).toBe(200);
+    clock.advance(thirtyDays - 12 * 60 * 60 * 1_000 - 120_000);
+    expect(await sessionStatus()).toBe(200);
+    clock.advance(120_000);
+    expect(await sessionStatus()).toBe(401);
+  });
+
   test("AUTH-001-B AUTH-001-F AUTH-028-B: external login admits only the configured first administrator and consumes state once", async () => {
     await server.stop();
     const provider = new TestIdentityProvider({

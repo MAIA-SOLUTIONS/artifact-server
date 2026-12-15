@@ -5,8 +5,10 @@ import path from "node:path";
 
 import {Effect, Option, Redacted, Schema} from "effect";
 import {getDomain} from "tldts";
-import {managedApiKeyCredentialPattern} from
-  "../core/installation-identity.js";
+import {
+  defaultApplicationSessionLifetimeMilliseconds,
+  managedApiKeyCredentialPattern,
+} from "../core/installation-identity.js";
 import {
   loadNodeGitHistoryConfiguration,
   type NodeGitHistoryConfiguration,
@@ -64,6 +66,7 @@ const postgresUrlSchema = Schema.String.check(
   Schema.isPattern(/^postgres(?:ql)?:\/\/[^\s]+$/u),
 );
 const linkedFilesModeSchema = Schema.Literals(["off", "on"]);
+const maximumApplicationSessionLifetimeHours = 8_760;
 const urlStringSchema = Schema.String.check(
   Schema.isPattern(/^https?:\/\/[^\s]+$/u),
 );
@@ -84,6 +87,7 @@ type ConfiguredCredentialSource = "environment" | "file";
 export interface CompactRuntimeConfiguration {
   readonly apiToken: Redacted.Redacted;
   readonly applicationOrigin: string;
+  readonly applicationSessionLifetimeMilliseconds: number;
   readonly bootstrapAdministratorEmail: string;
   readonly completedRequestLogSampleRate: number;
   readonly contentDomain: string;
@@ -104,6 +108,7 @@ export interface CompactRuntimeConfiguration {
 export interface ExternalStorageRuntimeConfiguration {
   readonly apiToken: Redacted.Redacted;
   readonly applicationOrigin: string;
+  readonly applicationSessionLifetimeMilliseconds: number;
   readonly bootstrapAdministratorEmail: string;
   readonly completedRequestLogSampleRate: number;
   readonly contentDomain: string;
@@ -241,6 +246,8 @@ export const parseCompactRuntimeConfiguration = Effect.fn(
   return {
     apiToken,
     applicationOrigin,
+    applicationSessionLifetimeMilliseconds:
+      yield* parseApplicationSessionLifetime(input.environment),
     bootstrapAdministratorEmail: installation.bootstrapAdministratorEmail,
     completedRequestLogSampleRate: yield* parseSampleRate(input.environment),
     contentDomain,
@@ -309,6 +316,8 @@ export const parseExternalStorageRuntimeConfiguration = Effect.fn(
   return {
     apiToken: apiToken.value,
     applicationOrigin,
+    applicationSessionLifetimeMilliseconds:
+      yield* parseApplicationSessionLifetime(environment),
     bootstrapAdministratorEmail: yield* parseRequiredEnvironment(
       "ARTIFACT_SERVER_BOOTSTRAP_ADMIN_EMAIL",
       environment["ARTIFACT_SERVER_BOOTSTRAP_ADMIN_EMAIL"],
@@ -696,6 +705,32 @@ function parseMilliseconds(
     );
   }
   return Effect.succeed(milliseconds);
+}
+
+/**
+ * Browser session lifetime from `ARTIFACT_SERVER_SESSION_LIFETIME_HOURS`: a
+ * whole number of hours from 1 through 8760 (one year). Absent or empty keeps
+ * {@link defaultApplicationSessionLifetimeMilliseconds}.
+ */
+function parseApplicationSessionLifetime(
+  environment: NodeJS.ProcessEnv,
+): Effect.Effect<number, RuntimeConfigurationError> {
+  const field = "ARTIFACT_SERVER_SESSION_LIFETIME_HOURS";
+  const value = environment[field];
+  if (value === undefined || value === "") {
+    return Effect.succeed(defaultApplicationSessionLifetimeMilliseconds);
+  }
+  const hours = Number(value);
+  if (
+    !Number.isSafeInteger(hours) ||
+    hours < 1 || hours > maximumApplicationSessionLifetimeHours
+  ) {
+    return invalidValue(
+      field,
+      `${field} must be a whole number of hours from 1 through ${maximumApplicationSessionLifetimeHours}.`,
+    );
+  }
+  return Effect.succeed(hours * 60 * 60 * 1_000);
 }
 
 function parsePostgresMaxConnections(

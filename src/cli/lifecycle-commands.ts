@@ -324,6 +324,8 @@ function configureExternalStorageStart(
       let serverConfig: ExternalStorageServerConfig = {
         apiToken: parsed.apiToken,
         applicationOrigin: parsed.applicationOrigin,
+        applicationSessionLifetimeMilliseconds:
+          parsed.applicationSessionLifetimeMilliseconds,
         bootstrapAdministratorEmail: parsed.bootstrapAdministratorEmail,
         browserAccess,
         completedRequestLogSampleRate: parsed.completedRequestLogSampleRate,
@@ -395,6 +397,8 @@ async function startCompactServer(
   let serverConfig: LocalServerConfig = {
     apiToken: Redacted.value(configuration.apiToken),
     applicationOrigin: configuration.applicationOrigin,
+    applicationSessionLifetimeMilliseconds:
+      configuration.applicationSessionLifetimeMilliseconds,
     bootstrapAdministratorEmail: configuration.bootstrapAdministratorEmail,
     browserAccess,
     completedRequestLogSampleRate: configuration.completedRequestLogSampleRate,

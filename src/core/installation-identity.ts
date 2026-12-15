@@ -5,6 +5,9 @@ import type {
 } from "./identity.js";
 
 /** Serialized form shared by every persisted Artifact Server managed API key. */
+/** Browser session lifetime applied when the installation configures none. */
+export const defaultApplicationSessionLifetimeMilliseconds = 12 * 60 * 60 * 1_000;
+
 export const managedApiKeyCredentialPattern =
   /^as_key_(key_[0-9a-f-]+)_([A-Za-z0-9_-]{32,})$/u;
 

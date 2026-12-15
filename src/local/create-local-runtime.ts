@@ -83,6 +83,8 @@ export interface LocalRuntimeConfig {
   readonly apiToken: string;
   readonly apiOAuthResource?: ApiOAuthResourceConfiguration;
   readonly applicationOrigin?: string;
+  /** Browser session lifetime; omitted keeps the installation default. */
+  readonly applicationSessionLifetimeMilliseconds?: number;
   readonly bootstrapAdministratorEmail?: string;
   readonly externalIdentityAdmissionPolicy?: ExternalIdentityAdmissionPolicy;
   readonly browserAccess: BrowserAccess;
@@ -241,6 +243,11 @@ export async function createLocalRuntime(
     staging,
     stagingCleanupPolicy,
   };
+  if (config.applicationSessionLifetimeMilliseconds !== undefined) {
+    Object.assign(applicationAdapters, {
+      applicationSessionLifetimeMilliseconds: config.applicationSessionLifetimeMilliseconds,
+    });
+  }
   if (config.externalIdentityAdmissionPolicy !== undefined) {
     Object.assign(applicationAdapters, {externalIdentityAdmissionPolicy: config.externalIdentityAdmissionPolicy});
   }
